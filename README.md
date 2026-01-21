@@ -116,6 +116,31 @@ if out.traceback:
     print(out.traceback.to_string())
 ```
 
+### 注册自定义函数到 registry
+
+当你有自定义函数并希望它们出现在 MTP 的文档体系中，可使用 docgen 的手动注册接口：
+
+```python
+from tooling.core.docgen import namespace, toolset, tool
+
+namespace("my_app")
+
+@toolset("utils")
+class Utils:
+    """Utility helpers."""
+
+    @tool()
+    def hello(self, name: str) -> str:
+        """Return a greeting.
+
+        Examples:
+            result = hello("world")
+        """
+        return f"hello {name}"
+```
+
+注册后可通过 `help_doc("my_app.utils.hello")` 或 `docs(namespace="my_app", generator="manual")` 获取文档。
+
 ## MCP 作为运行时服务
 
 ### 适用场景
@@ -153,6 +178,12 @@ mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
     }
   }
 }
+```
+
+Claude CLI 快速接入：
+
+```bash
+claude mcp add --transport stdio tooling -- "mtp mcp --transport stdio"
 ```
 
 ## API 作为 HTTP 服务
@@ -223,6 +254,13 @@ mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
 
 `mtp add` 会创建或复用一个 mtp venv（默认 `.venv`，或 `-g` 使用全局 `~/.tooling/.venv`）。
 
+### Infra 使用场景示例
+
+```bash
+mtp infra add cyberhub --type openapi --source cyberhub.json --force
+mtp infra doc --namespace cyberhub
+```
+
 ### Infra 命令
 
 ```bash
@@ -239,6 +277,7 @@ Infra 负责管理内部 SDK：
 - 输出：基于 Fern 的 Python SDK（位于项目根目录的同名文件夹）
 - 注册：`infra.yaml` 记录 SDK 元信息
 - 文档：`mtp infra doc` 自动生成 SDK 文档层级
+
 
 ### infra.yaml 示例
 
