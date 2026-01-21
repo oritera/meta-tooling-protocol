@@ -32,13 +32,13 @@ print(output.result)
 最小 MCP stdio 服务：
 
 ```bash
-tooling mcp --transport stdio
+mtp mcp --transport stdio
 ```
 
 最小 HTTP API 服务：
 
 ```bash
-tooling api --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
 ```
 
 ## 安装与可选依赖
@@ -126,11 +126,11 @@ if out.traceback:
 ### 启动
 
 ```bash
-tooling mcp --transport stdio
+mtp mcp --transport stdio
 ```
 
 ```bash
-tooling mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
 ```
 
 ### 可用工具
@@ -167,7 +167,7 @@ tooling mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
 CLI 启动：
 
 ```bash
-tooling api --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
 ```
 
 HTTP 请求示例：
@@ -215,20 +215,20 @@ print(result)
 ### 基础命令
 
 ```bash
-tooling add playwright
-tooling add -g playwright
-tooling mcp --transport stdio
-tooling api --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp add playwright
+mtp add -g playwright
+mtp mcp --transport stdio
+mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
 ```
 
-`tooling add` 会创建或复用一个 tooling venv（默认 `.venv`，或 `-g` 使用全局 `~/.tooling/.venv`）。
+`mtp add` 会创建或复用一个 mtp venv（默认 `.venv`，或 `-g` 使用全局 `~/.tooling/.venv`）。
 
 ### Infra 命令
 
 ```bash
-tooling infra add cyberhub --source ./swagger.json
-tooling infra list
-tooling infra doc --namespace cyberhub --output ./docs/cyberhub.md
+mtp infra add cyberhub --source ./swagger.json
+mtp infra list
+mtp infra doc --namespace cyberhub --output ./docs/cyberhub.md
 ```
 
 ## Infra（内部 SDK 与文档）
@@ -238,7 +238,7 @@ Infra 负责管理内部 SDK：
 - 输入：OpenAPI 或 gRPC (`.proto`) 规范
 - 输出：基于 Fern 的 Python SDK（位于项目根目录的同名文件夹）
 - 注册：`infra.yaml` 记录 SDK 元信息
-- 文档：`tooling infra doc` 自动生成 SDK 文档层级
+- 文档：`mtp infra doc` 自动生成 SDK 文档层级
 
 ### infra.yaml 示例
 
@@ -251,7 +251,7 @@ sdks:
 
 ### 生成流程概览
 
-1) `tooling infra add` 拉取/复制 spec 到 `.aide-infra/sources`
+1) `mtp infra add` 拉取/复制 spec 到 `.aide-infra/sources`
 2) 写入 Fern 配置与 generators.yml
 3) 调用 `fern generate` 生成 SDK
 4) 更新 `infra.yaml`

@@ -1,5 +1,5 @@
 """
-Tooling CLI.
+MTP CLI.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tooling.mcp_tooling import MCPTooling
 
 
 console = Console()
-app = typer.Typer(name="tooling", help="Tooling CLI", add_completion=False)
+app = typer.Typer(name="mtp", help="MTP CLI", add_completion=False)
 app.add_typer(infra_app, name="infra")
 
 
@@ -28,12 +28,12 @@ def _fail(message: str) -> NoReturn:
 @app.command()
 def add(
     packages: list[str] = typer.Argument(..., help="Packages to install"),
-    global_: bool = typer.Option(False, "--global", "-g", help="Use global tooling venv"),
+    global_: bool = typer.Option(False, "--global", "-g", help="Use global mtp venv"),
 ) -> None:
     """
-    Install packages into a local or global tooling venv.
+    Install packages into a local or global mtp venv.
     """
-    show_header("Tooling Add", "Install packages into a tooling venv", console)
+    show_header("MTP Add", "Install packages into a mtp venv", console)
     venv_root_path = venv_root(global_)
     try:
         venv_python = ensure_venv(venv_root_path)
@@ -51,13 +51,13 @@ def api(
     path: str = typer.Option("", "--path", help="HTTP base path"),
 ) -> None:
     """
-    Serve tooling as a FastAPI app.
+    Serve mtp as a FastAPI app.
     """
-    show_header("Tooling API", "Serve meta_tooling HTTP API", console)
+    show_header("MTP API", "Serve meta_tooling HTTP API", console)
     try:
         import uvicorn
     except Exception as exc:
-        _fail(f"uvicorn is required for tooling api: {exc}")
+        _fail(f"uvicorn is required for mtp api: {exc}")
     try:
         app_instance = APITooling().app(path=path)
     except Exception as exc:
@@ -77,9 +77,9 @@ def mcp(
     path: str = typer.Option("", "--path", help="HTTP base path"),
 ) -> None:
     """
-    Serve tooling as an MCP server.
+    Serve mtp as an MCP server.
     """
-    show_header("Tooling MCP", "Serve meta_tooling MCP server", console)
+    show_header("MTP MCP", "Serve meta_tooling MCP server", console)
     tooling = MCPTooling()
     if transport == "stdio":
         try:

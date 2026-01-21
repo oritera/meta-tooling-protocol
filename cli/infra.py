@@ -365,7 +365,7 @@ def infra_doc(
     show_header("Infra Docs", "Generate infra docs", console)
     registry = _load_registry()
     if not registry.sdks:
-        _fail("No infra SDKs registered. Run `tooling infra add` first.")
+        _fail("No infra SDKs registered. Run `mtp infra add` first.")
     try:
         sys.path.insert(0, str(Path.cwd()))
         content = generate_docs(

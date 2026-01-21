@@ -180,8 +180,8 @@ def runtime_doc() -> str:
 def infra_doc() -> str:
     registry = load_registry()
     if not registry.sdks:
-        return "No infra namespaces registered. Run `tooling infra add` first."
-    return gendoc(registry).strip() or "No infra namespaces registered. Run `tooling infra add` first."
+        return "No infra namespaces registered. Run `mtp infra add` first."
+    return gendoc(registry).strip() or "No infra namespaces registered. Run `mtp infra add` first."
 
 
 def exec_doc() -> str:

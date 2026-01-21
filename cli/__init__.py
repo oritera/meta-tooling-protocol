@@ -1,3 +1,3 @@
 """
-CLI package for tooling.
+CLI package for mtp.
 """
