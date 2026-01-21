@@ -6,16 +6,16 @@ MCP、HTTP API、Pydantic 工具、LangChain 工具。它还内置一个 Infra �
 
 ## 目录
 
-- Quickstart
-- 安装与可选依赖
-- 概念与运行机制
-- SDK 使用
-- MCP 作为运行时服务
-- API 作为 HTTP 服务
-- 作为工具使用（Pydantic / LangChain）
-- CLI 使用
-- Infra（内部 SDK 与文档）
-- 最佳实践
+- [Quickstart](#quickstart)
+- [安装与可选依赖](#安装与可选依赖)
+- [概念与运行机制](#概念与运行机制)
+- [SDK 使用](#sdk-使用)
+- [MCP 作为运行时服务](#mcp-作为运行时服务)
+- [API 作为 HTTP 服务](#api-作为-http-服务)
+- [作为工具使用（Pydantic / LangChain）](#作为工具使用pydantic--langchain)
+- [CLI 使用](#cli-使用)
+- [Infra（内部 SDK 与文档）](#infra内部-sdk-与文档)
+- [最佳实践](#最佳实践)
 
 ## Quickstart
 
