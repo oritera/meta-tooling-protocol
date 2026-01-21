@@ -1,5 +1,5 @@
 """
-CLI utilities for tooling.
+CLI utilities for mtp.
 """
 
 from rich.console import Console

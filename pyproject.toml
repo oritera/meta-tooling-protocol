@@ -28,4 +28,4 @@ packages = ["tooling", "tooling.core", "tooling.cli"]
 package-dir = {"tooling" = "."}
 
 [project.scripts]
-tooling = "tooling.cli.app:main"
+mtp = "tooling.cli.app:main"
