@@ -1,6 +1,6 @@
-# tooling
+# mtp
 
-tooling 是一个最小可嵌入的 Python 运行时。它把 IPython 的执行能力封装成统一的工具接口，并提供四种适配方式：
+mtp 是一个最小可嵌入的 Python 运行时。它把 IPython 的执行能力封装成统一的工具接口，并提供四种适配方式：
 MCP、HTTP API、Pydantic 工具、LangChain 工具。它还内置一个 Infra 子系统，用于从 OpenAPI/gRPC 生成内部 SDK，
 并自动生成多层级文档。
 
@@ -15,14 +15,13 @@ MCP、HTTP API、Pydantic 工具、LangChain 工具。它还内置一个 Infra �
 - [作为工具使用（Pydantic / LangChain）](#作为工具使用pydantic--langchain)
 - [CLI 使用](#cli-使用)
 - [Infra（内部 SDK 与文档）](#infra内部-sdk-与文档)
-- [最佳实践](#最佳实践)
 
 ## Quickstart
 
 最小运行示例（Python 内嵌执行）：
 
 ```python
-from tooling import Instance
+from mtp import Instance
 
 instance = Instance()
 output = instance.exec(code="result = {'ok': True}")
@@ -38,7 +37,7 @@ mtp mcp --transport stdio
 最小 HTTP API 服务：
 
 ```bash
-mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp api --host 127.0.0.1 --port 8000 
 ```
 
 ## 安装与可选依赖
@@ -46,15 +45,15 @@ mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
 基础安装：
 
 ```bash
-pip install tooling
+pip install mtp
 ```
 
 可选依赖（按需安装）：
 
 ```bash
-pip install "tooling[mcp]"
-pip install "tooling[api]"
-pip install "tooling[langchain]"
+pip install "mtp[mcp]"
+pip install "mtp[api]"
+pip install "mtp[langchain]"
 ```
 
 ## 概念与运行机制
@@ -76,13 +75,6 @@ pip install "tooling[langchain]"
   - `result`: 取 `result` 变量的值。
   - `traceback`: 结构化异常，便于机器消费。
 
-### 全局 heap 与锁
-
-- `heap` 是跨实例共享的全局字典（默认绑定到 `_global_heap`）。
-- 内建函数：`heap_get/heap_set/heap_delete/heap_keys/heap_clear`。
-- 并发控制：
-  - `heap_lock(key)` / `heap_try_lock(key)` / `heap_release(key)`
-  - `heap_get(key, lock=True)` 可直接加锁访问
 
 ### Notebook 输出
 
@@ -96,7 +88,7 @@ pip install "tooling[langchain]"
 核心对象可直接导入：
 
 ```python
-from tooling import (
+from mtp import (
     Instance,
     BlockingInput,
     BlockingOutput,
@@ -107,7 +99,7 @@ from tooling import (
 示例：结构化输入输出与异常处理：
 
 ```python
-from tooling import Instance, BlockingInput
+from mtp import Instance, BlockingInput
 
 instance = Instance()
 req = BlockingInput(code="raise ValueError('boom')")
@@ -121,7 +113,7 @@ if out.traceback:
 当你有自定义函数并希望它们出现在 MTP 的文档体系中，可使用 docgen 的手动注册接口：
 
 ```python
-from tooling.core.docgen import namespace, toolset, tool
+from mtp.core.docgen import namespace, toolset, tool
 
 namespace("my_app")
 
@@ -155,7 +147,7 @@ mtp mcp --transport stdio
 ```
 
 ```bash
-mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /mtp
 ```
 
 ### 可用工具
@@ -167,14 +159,12 @@ mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
 
 ### Claude Code 示例
 
-参考：`src/tooling/examples/CLAUDE_CODE_META_TOOLING.md`
-
 ```json
 {
   "mcpServers": {
-    "meta_tooling": {
-      "command": "python",
-      "args": ["-m", "tooling.examples.mcp_tooling", "--transport", "stdio"]
+    "mtp": {
+      "command": "mtp",
+      "args": ["mcp", "--transport", "stdio"]
     }
   }
 }
@@ -183,28 +173,28 @@ mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /meta_tooling
 Claude CLI 快速接入：
 
 ```bash
-claude mcp add --transport stdio tooling -- "mtp mcp --transport stdio"
+claude mcp add --transport stdio mtp -- "mtp mcp --transport stdio"
 ```
 
 ## API 作为 HTTP 服务
 
-`APITooling().app()` 返回 FastAPI 应用，默认端点如下：
+`APIAdapter().app()` 返回 FastAPI 应用，默认端点如下：
 
-- `POST /meta_tooling`
-- `POST /meta_tooling/newinstance`
-- `POST /meta_tooling/closeinstance`
-- `GET /meta_tooling/help`
+- `POST /mtp`
+- `POST /mtp/newinstance`
+- `POST /mtp/closeinstance`
+- `GET /mtp/help`
 
 CLI 启动：
 
 ```bash
-mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp api --host 127.0.0.1 --port 8000 --path /mtp
 ```
 
 HTTP 请求示例：
 
 ```bash
-curl -X POST "http://127.0.0.1:8000/meta_tooling" \
+curl -X POST "http://127.0.0.1:8000/mtp" \
   -H "Content-Type: application/json" \
   -d "{\"code\":\"result = {'ok': True}\"}"
 ```
@@ -213,7 +203,7 @@ curl -X POST "http://127.0.0.1:8000/meta_tooling" \
 
 ### Pydantic 工具
 
-`PydanticTooling` 适合接入 `pydantic_ai` 的 FunctionToolset。
+`PydanticAdapter` 适合接入 `pydantic_ai` 的 FunctionToolset。
 
 ```bash
 pip install pydantic-ai
@@ -221,25 +211,25 @@ pip install pydantic-ai
 
 ```python
 from pydantic_ai import FunctionToolset
-from tooling import PydanticTooling, Instance
+from mtp import PydanticAdapter, Instance
 
-tool = PydanticTooling(Instance()).tool()
+tool = PydanticAdapter(Instance()).tool()
 toolset = FunctionToolset(tools=[tool])
 ```
 
-示例：`src/tooling/examples/pydantic_tooling.py`
+示例：`src/mtp/examples/pydantic_adapter.py`
 
 ### LangChain 工具
 
 ```python
-from tooling import LangchainTooling
+from mtp import LangchainAdapter
 
-tool = LangchainTooling().tool()
+tool = LangchainAdapter().tool()
 result = tool.invoke({"code": "result = 10 * 2", "timeout": 5})
 print(result)
 ```
 
-示例：`src/tooling/examples/langchain_tooling.py`
+示例：`src/mtp/examples/langchain_adapter.py`
 
 ## CLI 使用
 
@@ -247,36 +237,57 @@ print(result)
 
 ```bash
 mtp add playwright
-mtp add -g playwright
+mtp add --openapi cyberhub --source ./swagger.json
+mtp add --python ./tools/my_tools.py
+mtp add --cmd "echo hello"
+mtp install
+mtp pip install httpx
+mtp list
+mtp remove cyberhub
+mtp doc --namespace cyberhub
+mtp doc --namespace playwright
 mtp mcp --transport stdio
-mtp api --host 127.0.0.1 --port 8000 --path /meta_tooling
+mtp api --host 127.0.0.1 --port 8000 --path /mtp
 ```
 
-`mtp add` 会创建或复用一个 mtp venv（默认 `.venv`，或 `-g` 使用全局 `~/.tooling/.venv`）。
+`mtp add` 默认从 MCP registry 添加；使用 `--python`、`--openapi` 或 `--cmd` 切换类型。
+`mtp install` 默认基于 `infra.yaml` 进行初始化；需要手动安装 pip 包时使用 `mtp pip install ...`。
+`mtp list` 输出所有 infra（SDK/MCP/Python/Cmd），一行一条。
+`mtp remove <name>` 按 name 删除 infra（如命中 SDK 会清理生成产物）。
 
 ### Infra 使用场景示例
 
 ```bash
-mtp infra add cyberhub --type openapi --source cyberhub.json --force
-mtp infra doc --namespace cyberhub
+mtp add --openapi cyberhub --type openapi --source cyberhub.json --force
+mtp doc --namespace cyberhub
 ```
 
 ### Infra 命令
 
 ```bash
-mtp infra add cyberhub --source ./swagger.json
-mtp infra list
-mtp infra doc --namespace cyberhub --output ./docs/cyberhub.md
+mtp add --openapi cyberhub --source ./swagger.json
+mtp doc --namespace cyberhub --output ./docs/cyberhub.md
+mtp doc --namespace playwright --output ./docs/playwright.md
+mtp list
+mtp remove cyberhub
 ```
+
+### Infra 管理（按 name）
+
+- `mtp list`: 列出所有 infra 条目（SDK/MCP/Python/Cmd）。
+- `mtp remove <name>`: 删除指定条目；如为 SDK 会移除生成产物。
+- `mtp remove <name> --keep-sources`: 仅移除注册项，保留 SDK 缓存 sources 与生成配置。
 
 ## Infra（内部 SDK 与文档）
 
 Infra 负责管理内部 SDK：
 
 - 输入：OpenAPI 或 gRPC (`.proto`) 规范
-- 输出：基于 Fern 的 Python SDK（位于项目根目录的同名文件夹）
-- 注册：`infra.yaml` 记录 SDK 元信息
-- 文档：`mtp infra doc` 自动生成 SDK 文档层级
+- 输出：基于内部生成器的 Python SDK（默认保存到 `~/.mtp/sdks/<name>`）
+- 注册：`infra.yaml` 记录 SDK 元信息（默认在 `~/.mtp/infra.yaml`）
+- 文档：`mtp doc` 自动生成 SDK 文档层级
+
+同时支持 MCP 作为 infra 来源，可通过 MCP registry 快速注册并生成 MCP 工具文档；`mtp doc` 会自动识别类型。
 
 
 ### infra.yaml 示例
@@ -286,27 +297,35 @@ sdks:
   - name: cyberhub
     source: ./swagger.json
     type: openapi
+mcps:
+  - name: playwright
+    transport: stdio
+    command: npx
+    args:
+      - "@dinesh-nalla-se/playwright-mcp"
+python:
+  my_tools: ./tools/my_tools.py
+  batch:
+    path: ./tools/batch.py
+    module: my_pkg.batch
+cmd:
+  hello: "echo hello"
+  git:
+    command: "git status"
+    shell: true
+dependencies:
+  - httpx
+  - pydantic
 ```
+
+说明：`mtp add --python` 的相对路径会以当前目录为基准解析。`python` 与 `cmd` 支持使用 dict 形式定义别名。
+默认使用 `~/.mtp/infra.yaml`，可以通过 `--infra /path/to/infra.yaml` 指定其他位置。
+`dependencies` 会在 `mtp install` 时安装到 mtp venv。
 
 ### 生成流程概览
 
-1) `mtp infra add` 拉取/复制 spec 到 `.aide-infra/sources`
-2) 写入 Fern 配置与 generators.yml
-3) 调用 `fern generate` 生成 SDK
+1) `mtp add --openapi` 拉取/复制 spec 到 `~/.mtp/infra/sources`
+2) 写入生成器配置与 generators.yml
+3) 调用 SDK 生成器生成 SDK
 4) 更新 `infra.yaml`
 
-## 最佳实践
-
-- 明确设置 `result`：运行完成后请将最终结果写入 `result` 变量。
-- 需要复现记录时传 `notebook_path`，自动生成 `.ipynb`。
-- 用 `heap_*` 进行跨调用共享；高并发时使用锁。
-- 需要彻底清理状态时调用 `heap_clear()` 并配合 `newinstance`。
-- 只使用可靠的执行入口（MCP/HTTP/Tool），不要直接拼接任意字符串执行。
-
-## 参考与示例
-
-- `src/tooling/examples/README.md`
-- `src/tooling/examples/mcp_tooling.py`
-- `src/tooling/examples/api_tooling.py`
-- `src/tooling/examples/pydantic_tooling.py`
-- `src/tooling/examples/langchain_tooling.py`

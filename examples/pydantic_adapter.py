@@ -1,9 +1,5 @@
 import argparse
 import asyncio
-import sys
-from pathlib import Path
-
-import yaml
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 from pydantic_ai import Agent as PydanticAIAgent, FunctionToolset, ToolOutput
@@ -11,11 +7,7 @@ from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.models.openai import OpenAIChatModel
 
-from tooling import PydanticTooling, Instance
-
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-CONFIG_PATH = REPO_ROOT / "config.yaml"
+from mtp import PydanticAdapter, Instance
 
 
 class InfraResult(BaseModel):
@@ -23,24 +15,18 @@ class InfraResult(BaseModel):
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser(description="Pydantic tooling example")
+    parser = argparse.ArgumentParser(description="Pydantic mtp example")
     parser.add_argument("prompt", nargs="*", help="User prompt")
+    parser.add_argument("--api-key", required=True, help="OpenAI API key")
+    parser.add_argument("--base-url", required=True, help="OpenAI base URL")
+    parser.add_argument("--model", required=True, help="OpenAI model")
     args = parser.parse_args()
 
     user_prompt = " ".join(args.prompt).strip() or "返回一个最小示例结果"
 
-    if not CONFIG_PATH.exists():
-        raise RuntimeError(f"Config not found: {CONFIG_PATH}")
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f) or {}
-    provider = config.get("provider", {})
-    if provider.get("provider") not in (None, "", "openai"):
-        raise RuntimeError("Only openai provider is supported in this example.")
-    api_key = provider.get("api_key", "")
-    model_name = provider.get("model", "gpt-4o-mini")
-    base_url = provider.get("base_url") or None
-    if not api_key:
-        raise RuntimeError("Missing provider.api_key in config.yaml")
+    api_key = args.api_key
+    base_url = args.base_url
+    model_name = args.model
 
     model = OpenAIChatModel(
         model_name=model_name,
@@ -50,10 +36,10 @@ async def main() -> None:
     )
 
     instance = Instance()
-    tool = PydanticTooling(instance).tool()
+    tool = PydanticAdapter(instance).tool()
 
     system_prompt = (
-        "Use meta_tooling to run Python code. "
+        "Use mtp to run Python code. "
         "Always set the final output to a variable named result. "
         "Example:\n"
         "result = {'echo': 'ok'}"
@@ -69,7 +55,7 @@ async def main() -> None:
     @agent.output_validator
     def _require_value(data: InfraResult) -> InfraResult:
         if data.value is None:
-            raise ModelRetry("value is empty; call meta_tooling and retry.")
+            raise ModelRetry("value is empty; call mtp and retry.")
         return data
 
     result = await agent.run(user_prompt)

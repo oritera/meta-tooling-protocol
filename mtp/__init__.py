@@ -1,5 +1,5 @@
 """
-Tooling - minimal Python runtime for APG.
+MTP - minimal Python runtime for APG.
 """
 
 from .core import (
@@ -31,24 +31,30 @@ from .core import (
     runtime_doc,
     infra_doc,
     exec_doc,
+    McpEntry,
+    PythonEntry,
+    CmdEntry,
+    mtp_root,
+    load_tools,
+    infra,
 )
 from .help import exec_description, tool_descriptions
-from .pydantic_tooling import PydanticTooling
+from .pydantic_adapter import PydanticAdapter
 
 try:
-    from .langchain import LangchainTooling
+    from .langchain import LangchainAdapter
 except Exception:  # optional dependency
-    LangchainTooling = None  # type: ignore
+    LangchainAdapter = None  # type: ignore
 
 try:
-    from .api import APITooling
+    from .api import APIAdapter
 except Exception:  # optional dependency
-    APITooling = None  # type: ignore
+    APIAdapter = None  # type: ignore
 
 try:
-    from .mcp_tooling import MCPTooling
+    from .mcp_server import MCPServer
 except Exception:  # optional dependency
-    MCPTooling = None  # type: ignore
+    MCPServer = None  # type: ignore
 
 __all__ = [
     "BlockingInput",
@@ -79,10 +85,16 @@ __all__ = [
     "runtime_doc",
     "infra_doc",
     "exec_doc",
+    "McpEntry",
+    "PythonEntry",
+    "CmdEntry",
+    "mtp_root",
+    "load_tools",
+    "infra",
     "exec_description",
     "tool_descriptions",
-    "PydanticTooling",
-    "LangchainTooling",
-    "MCPTooling",
-    "APITooling",
+    "PydanticAdapter",
+    "LangchainAdapter",
+    "MCPServer",
+    "APIAdapter",
 ]

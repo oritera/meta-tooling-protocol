@@ -1,5 +1,5 @@
 """
-I/O models for tooling runtime.
+I/O models for MTP runtime.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class BlockingInput(BaseModel):
     def __repr__(self) -> str:
         note = f", notebook={self.notebook_path}" if self.notebook_path else ""
         instance = f", instance={self.instance_id}" if self.instance_id else ""
-        return f"Tool: meta_tooling (timeout={self.timeout}s{note}{instance})\n\n{self.code}"
+        return f"Tool: MTP (timeout={self.timeout}s{note}{instance})\n\n{self.code}"
 
 
 class TracebackFrame(BaseModel):

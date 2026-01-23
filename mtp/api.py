@@ -1,5 +1,5 @@
 """
-FastAPI tooling adapter.
+FastAPI adapter for MTP.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from .core.io import BlockingInput, BlockingOutput
 from .core.runtime import Instance
 from .help import exec_description
 
-__all__ = ["APITooling"]
+__all__ = ["APIAdapter"]
 
 
 def _execute(
@@ -26,8 +26,8 @@ def _execute(
     )
 
 
-class APITooling:
-    """Expose tooling as a FastAPI application."""
+class APIAdapter:
+    """Expose MTP as a FastAPI application."""
 
     def __init__(
         self,
@@ -40,7 +40,7 @@ class APITooling:
     def app(self, *, path: str = ""):
         from fastapi import FastAPI
 
-        app = FastAPI(title="meta_tooling", description=exec_description())
+        app = FastAPI(title="mtp", description=exec_description())
 
         def _get_instance(instance_id: str, *, notebook_path: Optional[str] = None) -> Instance:
             instance = self._instances.get(instance_id)
@@ -72,7 +72,7 @@ class APITooling:
                 }
             },
         )
-        async def exec_tooling(request: BlockingInput) -> BlockingOutput:
+        async def exec_mtp(request: BlockingInput) -> BlockingOutput:
             instance_id = request.instance_id or "default"
             instance = _get_instance(instance_id, notebook_path=request.notebook_path)
             return _execute(request, instance)

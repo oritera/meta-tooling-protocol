@@ -1,5 +1,5 @@
 """
-LangChain tooling adapter.
+LangChain adapter for MTP.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from .core.io import BlockingInput, BlockingOutput
 from .core.runtime import Instance, ensure_instance
 from .help import exec_description, tool_descriptions
 
-__all__ = ["LangchainTooling"]
+__all__ = ["LangchainAdapter"]
 
 
 def _execute(
@@ -23,8 +23,8 @@ def _execute(
     )
 
 
-class LangchainTooling:
-    """Expose tooling as a LangChain structured tool."""
+class LangchainAdapter:
+    """Expose MTP as a LangChain structured tool."""
 
     def __init__(
         self,
@@ -35,7 +35,7 @@ class LangchainTooling:
     def tool(
         self,
         *,
-        name: str = "meta_tooling",
+        name: str = "mtp",
         description: str = "Execute Python code and return result",
     ):
         from langchain_core.tools import StructuredTool

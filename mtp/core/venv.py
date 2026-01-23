@@ -1,5 +1,5 @@
 """
-Venv management helpers for tooling.
+Venv management helpers for MTP.
 """
 
 from __future__ import annotations
@@ -9,10 +9,12 @@ import os
 import subprocess
 import sys
 
+from .registry import mtp_root
+
 
 def venv_root(use_global: bool) -> Path:
     if use_global:
-        return Path.home() / ".tooling" / ".venv"
+        return mtp_root() / ".venv"
     return Path.cwd() / ".venv"
 
 
