@@ -386,7 +386,7 @@ def infra_doc(
     show_header("Infra Docs", "Generate infra docs", console)
     registry = _load_registry(infra)
     if not registry.sdks:
-        _fail("No infra SDKs registered. Run `mtp add --openapi` first.")
+        _fail("No infra SDKs registered. Run `mtp add <name> --openapi <spec>` first.")
     try:
         sys.path.insert(0, str(_sdk_root(infra)))
         content = generate_docs(

@@ -35,7 +35,7 @@ class LangchainAdapter:
     def tool(
         self,
         *,
-        name: str = "mtp",
+        name: str = "python_exec",
         description: str = "Execute Python code and return result",
     ):
         from langchain_core.tools import StructuredTool
@@ -53,6 +53,6 @@ class LangchainAdapter:
         return StructuredTool.from_function(
             func=_tool,
             name=name,
-            description=f"{tool_descriptions().get('exec', description)}\n\n{exec_description()}",
+            description=f"{tool_descriptions().get('python_exec', description)}\n\n{exec_description()}",
             args_schema=BlockingInput,
         )

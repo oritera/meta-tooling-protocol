@@ -1,5 +1,9 @@
 """
-Command infra helpers.
+Command tools registered from infra.yaml.
+
+Usage notes (for AI):
+- Namespace: cmd
+- Each tool accepts args/input/timeout/cwd/env and returns returncode/stdout/stderr.
 """
 
 from __future__ import annotations
@@ -10,6 +14,7 @@ import subprocess
 from typing import Any
 
 from ..registry import CmdEntry, InfraRegistry, load_registry
+import sys
 
 __all__ = ["load_cmds"]
 
@@ -43,9 +48,10 @@ def _run_cmd(entry: CmdEntry):
         exec_cwd = cwd or entry.cwd
 
         if entry.shell:
-            cmd_str = base_cmd
+            cmd_parts = [base_cmd, *base_args]
             if args:
-                cmd_str = " ".join([cmd_str, *args])
+                cmd_parts.extend(args)
+            cmd_str = " ".join(cmd_parts)
             result = subprocess.run(
                 cmd_str,
                 input=input,
@@ -87,7 +93,7 @@ def load_cmds(registry: InfraRegistry | None = None) -> list[str]:
     registry = registry or load_registry()
     from ..docgen import register_namespace, register_namespace_tool
 
-    register_namespace(_NS, None)
+    register_namespace(_NS, sys.modules[__name__])
     registered: list[str] = []
     for entry in registry.cmd:
         if entry.name in _loaded:

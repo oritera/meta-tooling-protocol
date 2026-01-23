@@ -1,0 +1,558 @@
+# MTP CLI 使用指南
+
+本文档详细介绍 MTP 命令行工具的使用方法。
+
+## 目录
+
+- [安装与配置](#安装与配置)
+- [命令概览](#命令概览)
+- [添加工具 (add)](#添加工具-add)
+- [列出工具 (list)](#列出工具-list)
+- [删除工具 (remove)](#删除工具-remove)
+- [安装依赖 (install)](#安装依赖-install)
+- [包管理 (pip)](#包管理-pip)
+- [文档生成 (doc)](#文档生成-doc)
+- [启动 API 服务 (api)](#启动-api-服务-api)
+- [启动 MCP 服务 (mcp)](#启动-mcp-服务-mcp)
+- [配置文件](#配置文件)
+
+---
+
+## 安装与配置
+
+### 安装 MTP CLI
+
+```bash
+pip install mtp
+```
+
+### 验证安装
+
+```bash
+mtp --help
+```
+
+### 默认路径
+
+| 路径 | 描述 |
+|------|------|
+| `~/.mtp/` | MTP 根目录 |
+| `~/.mtp/infra.yaml` | 默认注册表配置文件 |
+| `~/.mtp/sdks/` | 生成的 SDK 目录 |
+| `~/.mtp/.venv/` | MTP 虚拟环境 |
+
+---
+
+## 命令概览
+
+```bash
+mtp --help
+
+Usage: mtp [OPTIONS] COMMAND [ARGS]...
+
+Commands:
+  add       添加工具到注册表
+  list      列出所有注册的工具
+  remove    从注册表删除工具
+  install   从 infra.yaml 初始化所有工具
+  pip       在 MTP 虚拟环境中运行 pip
+  doc       生成工具文档
+  api       启动 FastAPI 服务
+  mcp       启动 MCP 服务器
+```
+
+---
+
+## 添加工具 (add)
+
+`mtp add` 命令用于向注册表添加各种类型的工具。
+
+### 添加 MCP 服务器（默认模式）
+
+```bash
+# 从 MCP 注册表搜索并添加
+mtp add github
+
+# 自定义别名
+mtp add github --name gh
+
+# 指定传输方式
+mtp add github --transport stdio        # stdio 传输（默认）
+mtp add github --transport streamhttp   # HTTP 传输
+
+# 指定服务器和版本
+mtp add github --server org/github-mcp --version 1.0.0
+
+# 设置环境变量
+mtp add github --env GITHUB_TOKEN=your_token
+mtp add github --env API_KEY=key1 --env SECRET=key2
+
+# 设置 HTTP 头（用于 streamhttp 传输）
+mtp add myapi --transport streamhttp --header "Authorization=Bearer token"
+
+# 完整示例
+mtp add github \
+  --name gh \
+  --transport stdio \
+  --server modelcontextprotocol/github \
+  --version latest \
+  --env GITHUB_TOKEN=your_token
+```
+
+### 添加 OpenAPI/gRPC SDK
+
+```bash
+# 从 URL 添加 OpenAPI 规范
+mtp add myapi --openapi https://api.example.com/openapi.json
+
+# 从本地文件添加
+mtp add myapi --openapi ./spec.yaml
+
+# 指定类型
+mtp add myapi --openapi ./spec.yaml --type openapi
+
+# 添加 gRPC 服务
+mtp add myservice --openapi ./service.proto --type grpc
+
+# 指定生成器
+mtp add myapi --openapi ./spec.yaml --generator fern
+```
+
+### 添加 Python 模块
+
+```bash
+# 添加 Python 文件
+mtp add mytools --python ./tools/mytools.py
+
+# 指定模块名
+mtp add mytools --python ./tools/mytools.py --module my_tools
+```
+
+### 添加命令行工具
+
+```bash
+# 简单命令
+mtp add curl --cmd curl
+
+# 带参数的命令
+mtp add mycmd --cmd "python script.py" --arg "--verbose"
+mtp add mycmd --cmd "node" --arg "app.js" --arg "--port=3000"
+
+# 指定工作目录
+mtp add mycmd --cmd "make" --cwd /path/to/project
+
+# 使用 shell 模式
+mtp add mycmd --cmd "ls | grep test" --shell
+
+# 设置环境变量
+mtp add mycmd --cmd "python" --env PYTHONPATH=/custom/path
+```
+
+### add 命令参数总结
+
+| 参数 | 描述 | 适用类型 |
+|------|------|----------|
+| `--name` | 自定义名称 | 全部 |
+| `--openapi` | OpenAPI/gRPC 规范 URL 或路径 | SDK |
+| `--python` | Python 文件或包路径 | Python |
+| `--cmd` | 命令行工具的命令或可执行路径 | Cmd |
+| `--type` | 类型 (openapi/grpc) | SDK |
+| `--generator` | 生成器类型 | SDK |
+| `--transport` | 传输方式 (stdio/streamhttp) | MCP |
+| `--server` | MCP 服务器名称 | MCP |
+| `--version` | MCP 服务器版本 | MCP |
+| `--env` | 环境变量 (可多次使用) | MCP, Cmd |
+| `--header` | HTTP 头 (可多次使用) | MCP |
+| `--command` | MCP stdio 命令覆盖 | MCP |
+| `--arg` | 命令参数 (可多次使用) | Cmd |
+| `--cwd` | 工作目录 | Cmd |
+| `--shell` | 使用 shell 执行 | Cmd |
+| `--module` | Python 模块名 | Python |
+| `--infra` | infra.yaml 路径 | 全部 |
+
+---
+
+## 列出工具 (list)
+
+```bash
+# 列出所有注册的工具
+mtp list
+
+# 使用自定义配置文件
+mtp list --infra ./infra.yaml
+```
+
+**输出示例：**
+
+```
+SDKs:
+  - myapi (openapi): https://api.example.com/openapi.json
+
+MCP Servers:
+  - github (stdio): npx @modelcontextprotocol/server-github
+
+Python Modules:
+  - mytools: ./tools/mytools.py
+
+Commands:
+  - curl: curl -s
+```
+
+---
+
+## 删除工具 (remove)
+
+```bash
+# 删除工具
+mtp remove myapi
+mtp remove github
+
+# 保留缓存的源文件
+mtp remove myapi --keep-sources
+
+# 使用自定义配置文件
+mtp remove myapi --infra ./infra.yaml
+```
+
+---
+
+## 安装依赖 (install)
+
+`mtp install` 从 `infra.yaml` 初始化所有工具。
+
+```bash
+# 从默认 infra.yaml 安装
+mtp install
+
+# 使用自定义配置文件
+mtp install --infra ./infra.yaml
+
+# 跳过特定步骤
+mtp install --skip-openapi      # 跳过 SDK 生成
+mtp install --skip-mcp          # 跳过 MCP 预取
+mtp install --skip-deps         # 跳过依赖安装
+
+# 组合跳过
+mtp install --skip-openapi --skip-mcp
+```
+
+**安装流程：**
+
+1. 读取 `infra.yaml` 配置
+2. 安装 `dependencies` 中列出的 pip 包
+3. 生成 OpenAPI/gRPC SDK
+4. 预取 MCP 服务器工具信息
+5. 加载 Python 模块
+
+---
+
+## 包管理 (pip)
+
+`mtp pip` 在 MTP 虚拟环境中运行 pip 命令。
+
+```bash
+# 安装包
+mtp pip install requests
+mtp pip install pandas numpy
+
+# 从 requirements.txt 安装
+mtp pip install -r requirements.txt
+
+# 列出已安装的包
+mtp pip list
+
+# 卸载包
+mtp pip uninstall requests
+
+# 使用本地虚拟环境（而非全局 MTP 环境）
+mtp pip install pandas --local
+```
+
+---
+
+## 文档生成 (doc)
+
+`mtp doc` 生成工具文档。
+
+```bash
+# 生成所有文档
+mtp doc
+
+# 按类型生成
+mtp doc openapi                 # OpenAPI SDK 文档
+mtp doc mcp                     # MCP 服务器文档
+
+# 按层级过滤
+mtp doc --namespace myapi
+mtp doc --namespace myapi --toolset users
+mtp doc --namespace myapi --toolset users --tool create
+
+# 输出到文件
+mtp doc --output docs.md
+
+# 使用自定义配置
+mtp doc --infra ./infra.yaml
+```
+
+**输出格式：**
+
+```markdown
+# myapi
+
+## users
+
+### create
+
+创建新用户
+
+**签名:** `create(name: str, email: str) -> User`
+
+**参数:**
+- name: 用户名
+- email: 邮箱地址
+
+**返回:** User 对象
+```
+
+---
+
+## 启动 API 服务 (api)
+
+`mtp api` 启动 FastAPI REST 服务。
+
+```bash
+# 使用默认配置启动
+mtp api
+
+# 自定义主机和端口
+mtp api --host 0.0.0.0 --port 8000
+
+# 自定义路径
+mtp api --path /api
+
+# 完整示例
+mtp api --host 0.0.0.0 --port 8080 --path /mtp/v1
+```
+
+**API 端点：**
+
+| 端点 | 方法 | 描述 |
+|------|------|------|
+| `{path}/python_exec` | POST | 执行 Python 代码 |
+
+**请求示例：**
+
+```bash
+curl -X POST http://localhost:8000/mtp/python_exec \
+  -H "Content-Type: application/json" \
+  -d '{
+    "code": "result = 1 + 1",
+    "timeout": 30
+  }'
+```
+
+**响应示例：**
+
+```json
+{
+  "stdout": "",
+  "stderr": "",
+  "result": 2,
+  "traceback": null
+}
+```
+
+---
+
+## 启动 MCP 服务 (mcp)
+
+`mtp mcp` 启动 MCP 服务器。
+
+### stdio 模式
+
+```bash
+# 默认 stdio 模式
+mtp mcp
+
+# 聚合所有注册的工具
+mtp mcp --aggregate
+```
+
+### HTTP 模式
+
+```bash
+# HTTP 传输
+mtp mcp --transport http
+
+# 自定义地址
+mtp mcp --transport http --host 0.0.0.0 --port 8000
+
+# 自定义路径
+mtp mcp --transport http --path /mcp
+```
+
+### 过滤工具
+
+```bash
+# 只暴露特定命名空间
+mtp mcp --aggregate --namespace myapi
+
+# 只暴露特定工具集
+mtp mcp --aggregate --namespace myapi --toolset users
+
+# 只暴露特定工具
+mtp mcp --aggregate --namespace myapi --toolset users --tool create
+```
+
+### mcp 命令参数
+
+| 参数 | 描述 | 默认值 |
+|------|------|--------|
+| `--transport` | 传输方式 (stdio/http) | stdio |
+| `--aggregate` | 聚合所有 @tool 函数 | False |
+| `--namespace` | 过滤命名空间 | None |
+| `--toolset` | 过滤工具集 | None |
+| `--tool` | 过滤工具 | None |
+| `--host` | HTTP 主机地址 | 127.0.0.1 |
+| `--port` | HTTP 端口 | 8000 |
+| `--path` | HTTP 路径 | /mcp |
+| `--infra` | infra.yaml 路径 | ~/.mtp/infra.yaml |
+
+---
+
+## 配置文件
+
+### infra.yaml 结构
+
+```yaml
+# 全局配置
+config:
+  default_generator: openapi    # 默认 SDK 生成器
+
+# pip 依赖
+dependencies:
+  - requests
+  - pandas
+  - numpy
+
+# OpenAPI/gRPC SDK
+sdks:
+  - name: myapi
+    source: https://api.example.com/openapi.json
+    type: openapi
+    generator: openapi
+
+  - name: grpc_service
+    source: ./protos/service.proto
+    type: grpc
+
+# MCP 服务器
+mcps:
+  - name: github
+    transport: stdio
+    command: npx
+    args:
+      - "@modelcontextprotocol/server-github"
+    env:
+      GITHUB_TOKEN: "${GITHUB_TOKEN}"
+    server: modelcontextprotocol/github
+    version: latest
+    description: GitHub MCP Server
+
+  - name: custom_api
+    transport: streamable-http
+    url: https://mcp.example.com/api
+    headers:
+      Authorization: "Bearer ${API_TOKEN}"
+
+# Python 模块
+python:
+  - name: mytools
+    path: ./tools/mytools.py
+    module: mtp_dynamic.mytools
+    description: 自定义工具模块
+
+# 命令行工具
+cmd:
+  - name: curl
+    command: curl
+    args:
+      - "-s"
+    description: HTTP 客户端
+
+  - name: jq
+    command: jq
+    args: []
+    description: JSON 处理器
+```
+
+### 环境变量
+
+配置文件支持环境变量替换：
+
+```yaml
+mcps:
+  - name: github
+    env:
+      GITHUB_TOKEN: "${GITHUB_TOKEN}"     # 从环境变量读取
+      API_KEY: "${API_KEY:-default}"      # 带默认值
+```
+
+### 多配置文件
+
+```bash
+# 开发环境
+mtp install --infra ./infra.dev.yaml
+mtp list --infra ./infra.dev.yaml
+
+# 生产环境
+mtp install --infra ./infra.prod.yaml
+```
+
+---
+
+## 常用工作流
+
+### 初始化新项目
+
+```bash
+# 1. 添加所需工具
+mtp add github --env GITHUB_TOKEN=$GITHUB_TOKEN
+mtp add myapi --openapi ./openapi.yaml
+mtp add helpers --python ./tools/helpers.py
+
+# 2. 添加依赖
+mtp pip install requests pandas
+
+# 3. 生成文档
+mtp doc --output TOOLS.md
+
+# 4. 启动服务
+mtp mcp --aggregate
+```
+
+### 从配置文件恢复
+
+```bash
+# 1. 克隆项目
+git clone https://github.com/user/project.git
+cd project
+
+# 2. 初始化 MTP 环境
+mtp install --infra ./infra.yaml
+
+# 3. 验证
+mtp list
+```
+
+### 开发调试
+
+```bash
+# 启动 API 服务进行调试
+mtp api --host 0.0.0.0 --port 8000
+
+# 在另一个终端测试
+curl -X POST http://localhost:8000/mtp/python_exec \
+  -H "Content-Type: application/json" \
+  -d '{"code": "from mtp import heap_keys; result = heap_keys()"}'
+```

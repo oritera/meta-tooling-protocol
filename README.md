@@ -1,331 +1,186 @@
-# mtp
+# MTP (Minimal Tool Protocol)
 
-mtp 是一个最小可嵌入的 Python 运行时。它把 IPython 的执行能力封装成统一的工具接口，并提供四种适配方式：
-MCP、HTTP API、Pydantic 工具、LangChain 工具。它还内置一个 Infra 子系统，用于从 OpenAPI/gRPC 生成内部 SDK，
-并自动生成多层级文档。
+MTP 是代替并向下兼容 MCP 的 AI 基础设施解决方案。通过提供 Python 作为胶水语言 DSL，统一暴露所有基础设施。
 
-## 目录
+**Python is all you need.**
 
-- [Quickstart](#quickstart)
-- [安装与可选依赖](#安装与可选依赖)
-- [概念与运行机制](#概念与运行机制)
-- [SDK 使用](#sdk-使用)
-- [MCP 作为运行时服务](#mcp-作为运行时服务)
-- [API 作为 HTTP 服务](#api-作为-http-服务)
-- [作为工具使用（Pydantic / LangChain）](#作为工具使用pydantic--langchain)
-- [CLI 使用](#cli-使用)
-- [Infra（内部 SDK 与文档）](#infra内部-sdk-与文档)
+## 特性
 
-## Quickstart
+- **统一基础设施** - 通过 `infra.yaml` 统一管理 OpenAPI SDK、MCP 服务器、Python 模块和命令行工具
+- **MCP 兼容** - 完全向下兼容 MCP 协议，可作为 MCP 服务器运行
+- **Python DSL** - 使用 Python 作为统一的胶水语言，连接所有工具和服务
+- **持久化执行** - 基于 IPython 的执行环境，支持跨调用的状态保持
+- **多适配器** - 支持 FastAPI、MCP、Pydantic、LangChain 等多种适配器
 
-最小运行示例（Python 内嵌执行）：
+---
 
-```python
-from mtp import Instance
+## Quick Start
 
-instance = Instance()
-output = instance.exec(code="result = {'ok': True}")
-print(output.result)
-```
-
-最小 MCP stdio 服务：
-
-```bash
-mtp mcp --transport stdio
-```
-
-最小 HTTP API 服务：
-
-```bash
-mtp api --host 127.0.0.1 --port 8000 
-```
-
-## 安装与可选依赖
-
-基础安装：
+### 安装
 
 ```bash
 pip install mtp
 ```
 
-可选依赖（按需安装）：
+### Python SDK 使用
+
+```python
+from mtp import Instance
+
+# 创建运行时实例
+inst = Instance()
+
+# 执行 Python 代码
+out = inst.exec(code="x = 1 + 1\nresult = x")
+print(out.result)  # 2
+
+# 持久化上下文 - 变量跨执行保持
+inst.exec(code="counter = 0")
+out = inst.exec(code="counter += 1\nresult = counter")
+print(out.result)  # 1
+```
+
+### CLI 使用
 
 ```bash
-pip install "mtp[mcp]"
-pip install "mtp[api]"
-pip install "mtp[langchain]"
+# 添加 MCP 服务器
+mtp add github --env GITHUB_TOKEN=$GITHUB_TOKEN
+
+# 添加 OpenAPI SDK
+mtp add myapi --openapi https://api.example.com/openapi.json
+
+# 列出已注册的工具
+mtp list
+
+# 启动 MCP 服务器
+mtp mcp --aggregate
+
+# 启动 REST API 服务
+mtp api --host 0.0.0.0 --port 8000
 ```
 
-## 概念与运行机制
-
-### 运行时与实例
-
-- `Instance` 是一个轻量执行容器，内部使用 IPython 执行代码。
-- `newinstance` 会创建一个新实例；`closeinstance` 释放实例并清理锁。
-- `ensure_instance` 会返回当前实例或自动创建。
-
-### 输入输出模型
-
-- `BlockingInput`:
-  - `code`: Python 代码字符串。
-  - `timeout`: 仅作为上层传入的执行提示，运行时目前不强制中断。
-  - `notebook_path`: 可选，指定后将执行记录写入 `.ipynb`。
-- `BlockingOutput`:
-  - `stdout`, `stderr`
-  - `result`: 取 `result` 变量的值。
-  - `traceback`: 结构化异常，便于机器消费。
-
-
-### Notebook 输出
-
-当提供 `notebook_path` 时：
-
-- 每次执行会把 `stdout/stderr/result/traceback` 写入 `.ipynb`；
-- 适合离线调试、审计与可复现记录。
-
-## SDK 使用
-
-核心对象可直接导入：
-
-```python
-from mtp import (
-    Instance,
-    BlockingInput,
-    BlockingOutput,
-    get_global_heap,
-)
-```
-
-示例：结构化输入输出与异常处理：
-
-```python
-from mtp import Instance, BlockingInput
-
-instance = Instance()
-req = BlockingInput(code="raise ValueError('boom')")
-out = instance.exec(code=req.code)
-if out.traceback:
-    print(out.traceback.to_string())
-```
-
-### 注册自定义函数到 registry
-
-当你有自定义函数并希望它们出现在 MTP 的文档体系中，可使用 docgen 的手动注册接口：
+### 注册自定义工具
 
 ```python
 from mtp.core.docgen import namespace, toolset, tool
 
-namespace("my_app")
+namespace("myapi")
 
-@toolset("utils")
-class Utils:
-    """Utility helpers."""
+@toolset("math")
+class MathTools:
+    """数学工具集"""
 
     @tool()
-    def hello(self, name: str) -> str:
-        """Return a greeting.
+    def add(self, a: int, b: int) -> int:
+        """两数相加"""
+        return a + b
 
-        Examples:
-            result = hello("world")
-        """
-        return f"hello {name}"
+    @tool()
+    def multiply(self, a: int, b: int) -> int:
+        """两数相乘"""
+        return a * b
 ```
 
-注册后可通过 `help_doc("my_app.utils.hello")` 或 `docs(namespace="my_app", generator="manual")` 获取文档。
+---
 
-## MCP 作为运行时服务
+## 文档导航
 
-### 适用场景
+| 文档 | 描述 |
+|------|------|
+| [核心设计与实现](./docs/CORE_DESIGN.md) | 架构概览、核心抽象、数据模型、设计模式 |
+| [SDK 使用指南](./docs/SDK_GUIDE.md) | Python SDK 的完整使用说明和 API 参考 |
+| [CLI 使用指南](./docs/CLI_GUIDE.md) | 命令行工具的详细使用方法 |
+| [最佳实践](./docs/BEST_PRACTICES.md) | 项目组织、性能优化、安全考虑、部署模式 |
 
-- 作为 Claude Code / MCP Runtime
-- 支持 stdio 与 HTTP 两种传输
+---
 
-### 启动
+## 核心概念
 
-```bash
-mtp mcp --transport stdio
-```
+### 运行时实例 (Instance)
 
-```bash
-mtp mcp --transport http --host 127.0.0.1 --port 8000 --path /mtp
-```
-
-### 可用工具
-
-- `exec`: 执行 Python 代码
-- `newinstance`: 创建新实例
-- `closeinstance`: 关闭当前实例并释放锁
-- `help`: 获取使用提示与工具列表
-
-### Claude Code 示例
-
-```json
-{
-  "mcpServers": {
-    "mtp": {
-      "command": "mtp",
-      "args": ["mcp", "--transport", "stdio"]
-    }
-  }
-}
-```
-
-Claude CLI 快速接入：
-
-```bash
-claude mcp add --transport stdio mtp -- "mtp mcp --transport stdio"
-```
-
-## API 作为 HTTP 服务
-
-`APIAdapter().app()` 返回 FastAPI 应用，默认端点如下：
-
-- `POST /mtp`
-- `POST /mtp/newinstance`
-- `POST /mtp/closeinstance`
-- `GET /mtp/help`
-
-CLI 启动：
-
-```bash
-mtp api --host 127.0.0.1 --port 8000 --path /mtp
-```
-
-HTTP 请求示例：
-
-```bash
-curl -X POST "http://127.0.0.1:8000/mtp" \
-  -H "Content-Type: application/json" \
-  -d "{\"code\":\"result = {'ok': True}\"}"
-```
-
-## 作为工具使用（Pydantic / LangChain）
-
-### Pydantic 工具
-
-`PydanticAdapter` 适合接入 `pydantic_ai` 的 FunctionToolset。
-
-```bash
-pip install pydantic-ai
-```
+MTP 的核心执行环境，提供持久化的 Python 执行上下文：
 
 ```python
-from pydantic_ai import FunctionToolset
-from mtp import PydanticAdapter, Instance
+from mtp import Instance
 
-tool = PydanticAdapter(Instance()).tool()
-toolset = FunctionToolset(tools=[tool])
+inst = Instance()
+inst.exec(code="data = [1, 2, 3]")
+out = inst.exec(code="result = sum(data)")  # data 变量仍然存在
 ```
 
-示例：`src/mtp/examples/pydantic_adapter.py`
+### 堆 (Heap)
 
-### LangChain 工具
+全局键值存储，用于跨执行共享数据：
 
 ```python
-from mtp import LangchainAdapter
+from mtp import heap_set, heap_get
 
-tool = LangchainAdapter().tool()
-result = tool.invoke({"code": "result = 10 * 2", "timeout": 5})
-print(result)
+heap_set("config", {"debug": True})
+config = heap_get("config")
 ```
 
-示例：`src/mtp/examples/langchain_adapter.py`
+### 工具注册
 
-## CLI 使用
+使用装饰器系统注册工具：
 
-### 基础命令
-
-```bash
-mtp add playwright
-mtp add --openapi cyberhub --source ./swagger.json
-mtp add --python ./tools/my_tools.py
-mtp add --cmd "echo hello"
-mtp install
-mtp pip install httpx
-mtp list
-mtp remove cyberhub
-mtp doc --namespace cyberhub
-mtp doc --namespace playwright
-mtp mcp --transport stdio
-mtp api --host 127.0.0.1 --port 8000 --path /mtp
+```python
+@namespace("api")
+@toolset("users")
+class UserTools:
+    @tool()
+    def get_user(self, id: int) -> dict:
+        """获取用户信息"""
+        pass
 ```
 
-`mtp add` 默认从 MCP registry 添加；使用 `--python`、`--openapi` 或 `--cmd` 切换类型。
-`mtp install` 默认基于 `infra.yaml` 进行初始化；需要手动安装 pip 包时使用 `mtp pip install ...`。
-`mtp list` 输出所有 infra（SDK/MCP/Python/Cmd），一行一条。
-`mtp remove <name>` 按 name 删除 infra（如命中 SDK 会清理生成产物）。
+### 适配器
 
-### Infra 使用场景示例
+将 MTP 适配为不同协议：
 
-```bash
-mtp add --openapi cyberhub --type openapi --source cyberhub.json --force
-mtp doc --namespace cyberhub
-```
+- **APIAdapter** - FastAPI REST API
+- **MCPServer** - MCP 协议服务器
+- **PydanticAdapter** - Pydantic 模型
+- **LangchainAdapter** - LangChain 工具
 
-### Infra 命令
+---
 
-```bash
-mtp add --openapi cyberhub --source ./swagger.json
-mtp doc --namespace cyberhub --output ./docs/cyberhub.md
-mtp doc --namespace playwright --output ./docs/playwright.md
-mtp list
-mtp remove cyberhub
-```
+## 配置文件
 
-### Infra 管理（按 name）
-
-- `mtp list`: 列出所有 infra 条目（SDK/MCP/Python/Cmd）。
-- `mtp remove <name>`: 删除指定条目；如为 SDK 会移除生成产物。
-- `mtp remove <name> --keep-sources`: 仅移除注册项，保留 SDK 缓存 sources 与生成配置。
-
-## Infra（内部 SDK 与文档）
-
-Infra 负责管理内部 SDK：
-
-- 输入：OpenAPI 或 gRPC (`.proto`) 规范
-- 输出：基于内部生成器的 Python SDK（默认保存到 `~/.mtp/sdks/<name>`）
-- 注册：`infra.yaml` 记录 SDK 元信息（默认在 `~/.mtp/infra.yaml`）
-- 文档：`mtp doc` 自动生成 SDK 文档层级
-
-同时支持 MCP 作为 infra 来源，可通过 MCP registry 快速注册并生成 MCP 工具文档；`mtp doc` 会自动识别类型。
-
-
-### infra.yaml 示例
+MTP 使用 `infra.yaml` 管理工具配置：
 
 ```yaml
+config:
+  default_generator: openapi
+
+dependencies:
+  - requests
+  - pandas
+
 sdks:
-  - name: cyberhub
-    source: ./swagger.json
+  - name: myapi
+    source: https://api.example.com/openapi.json
     type: openapi
+
 mcps:
-  - name: playwright
+  - name: github
     transport: stdio
     command: npx
-    args:
-      - "@dinesh-nalla-se/playwright-mcp"
+    args: ["@modelcontextprotocol/server-github"]
+    env:
+      GITHUB_TOKEN: "${GITHUB_TOKEN}"
+
 python:
-  my_tools: ./tools/my_tools.py
-  batch:
-    path: ./tools/batch.py
-    module: my_pkg.batch
+  - name: mytools
+    path: ./tools/mytools.py
+
 cmd:
-  hello: "echo hello"
-  git:
-    command: "git status"
-    shell: true
-dependencies:
-  - httpx
-  - pydantic
+  - name: curl
+    command: curl
+    args: ["-s"]
 ```
 
-说明：`mtp add --python` 的相对路径会以当前目录为基准解析。`python` 与 `cmd` 支持使用 dict 形式定义别名。
-默认使用 `~/.mtp/infra.yaml`，可以通过 `--infra /path/to/infra.yaml` 指定其他位置。
-`dependencies` 会在 `mtp install` 时安装到 mtp venv。
+---
 
-### 生成流程概览
+## License
 
-1) `mtp add --openapi` 拉取/复制 spec 到 `~/.mtp/infra/sources`
-2) 写入生成器配置与 generators.yml
-3) 调用 SDK 生成器生成 SDK
-4) 更新 `infra.yaml`
-
+MIT
