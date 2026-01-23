@@ -38,6 +38,6 @@ class PydanticAdapter:
         def _tool(request: BlockingInput) -> BlockingOutput:
             return _execute(request, self._instance)
 
-        _tool.__name__ = "mtp"
+        _tool.__name__ = "python_exec"
         _tool.__doc__ = exec_description()
         return _tool

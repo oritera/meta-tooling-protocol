@@ -1,6 +1,6 @@
 # mtp examples
 
-Minimal usage examples for exec-only adapters.
+Minimal usage examples for python_exec-only adapters.
 
 Install optional dependencies before running:
 
@@ -10,5 +10,9 @@ Install optional dependencies before running:
 
 Examples:
 
-- `pydantic_adapter.py`
+- `ai.py`
 - `langchain_adapter.py`
+
+`ai.py` supports `--debug` to stream ReAct dialogue and prints only
+the final value or tool output text (no raw JSON dumps).
+- `gogo_cmd.py`

@@ -6,13 +6,14 @@ import importlib
 import inspect
 import json
 import pkgutil
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
 from .registry import InfraRegistry, load_registry
-from .python_tools import load_tools
+from .python_tools import load_tools, name_module
 from .mcp_client import list_tools_sync
 
 __all__ = [
@@ -100,9 +101,21 @@ class DocModel(BaseModel):
         signature = f"def {func.__name__}{inspect.signature(func)}"
         return cls(description=description, signature=signature)
 
+    def _split_sections(self) -> tuple[str, list[tuple[str, str]]]:
+        description = self.description or ""
+        if "\n\n#### " not in description:
+            return description.strip(), []
+        parts = description.split("\n\n#### ")
+        short_desc = parts[0].strip()
+        sections: list[tuple[str, str]] = []
+        for section in parts[1:]:
+            title, _, body = section.partition("\n\n")
+            title = title.strip() or "Details"
+            sections.append((title, body.strip()))
+        return short_desc, sections
+
     def man(self, tool_name: str = "") -> str:
-        parts_split = self.description.split("\n\n####")
-        short_desc = parts_split[0].strip()
+        short_desc, sections = self._split_sections()
 
         parts = []
         if tool_name:
@@ -113,9 +126,10 @@ class DocModel(BaseModel):
         if self.signature:
             parts.append(_md_section(2, "Signature", _md_code(self.signature)))
 
-        if len(parts_split) > 1:
-            example_content = parts_split[1].split("\n\n", 1)[1] if "\n\n" in parts_split[1] else parts_split[1]
-            parts.append(_md_section(2, "Example", example_content.strip()))
+        for title, content in sections:
+            if not content:
+                continue
+            parts.append(_md_section(2, title, content))
 
         return "\n\n".join(parts)
 
@@ -293,7 +307,7 @@ def help_doc(
     if toolset is None and tool is None and isinstance(namespace, str) and "." in namespace:
         namespace, toolset, tool = _split_doc_path(namespace, infra_registry=infra_registry)
     if namespace is None:
-        return manual_docs()
+        return combined_docs(infra_registry)
     if _is_manual_namespace(namespace):
         return manual_docs(namespace, toolset, tool)
     if _is_mcp_namespace(namespace, infra_registry):
@@ -525,6 +539,142 @@ def manual_docs(
             return f"Unknown namespace: {namespace_name}"
         return namespace.man()
     return "\n\n".join(registry.get_namespace(ns).man() for ns in registry.list_namespaces())
+
+
+def _infer_sdk_type(entry: Any) -> str:
+    source = entry.source or ""
+    return "grpc" if source.lower().endswith(".proto") else "openapi"
+
+
+def _append_tool_doc(lines: list[str], tool: ToolModel) -> None:
+    lines.append(f"### {tool.name}")
+    if tool.docmodel.description:
+        lines.append(tool.docmodel.description)
+    if tool.docmodel.signature:
+        lines.append(_md_code(tool.docmodel.signature))
+    lines.append("")
+
+
+def _append_toolset_docs(lines: list[str], toolset: ToolsetModel) -> None:
+    lines.append(f"## {toolset.name}")
+    if toolset.docmodel.description:
+        lines.append(toolset.docmodel.description)
+    lines.append("")
+    for tool in sorted(toolset.tools.values(), key=lambda item: item.name):
+        _append_tool_doc(lines, tool)
+
+
+def combined_docs(infra_registry: InfraRegistry | None = None) -> str:
+    infra_registry = infra_registry or load_registry()
+    _load_infra(infra_registry)
+    lines: list[str] = []
+
+    mtp_ns = registry.get_namespace("mtp")
+    if mtp_ns:
+        lines.append("# mtp")
+        if mtp_ns.docmodel.description:
+            lines.append(mtp_ns.docmodel.description)
+        lines.append("")
+
+        runtime_toolset = mtp_ns.toolsets.get("runtime")
+        if runtime_toolset:
+            lines.append("## runtime")
+            if runtime_toolset.docmodel.description:
+                lines.append(runtime_toolset.docmodel.description)
+            lines.append("")
+
+        lines.append("## builtin")
+        lines.append("")
+        builtin_tools: list[ToolModel] = []
+        if runtime_toolset:
+            builtin_tools.extend(runtime_toolset.tools.values())
+        builtin_tools.extend(mtp_ns.tools.values())
+        if builtin_tools:
+            for tool in sorted(builtin_tools, key=lambda item: item.name):
+                _append_tool_doc(lines, tool)
+        else:
+            lines.append("No builtin tools registered.")
+            lines.append("")
+
+    lines.append("# infra")
+    lines.append("Registered external tools from infra.yaml.")
+    lines.append("")
+
+    entries: list[tuple[str, str, str | None, list[tuple[str, str | None, str | None]]]] = []
+
+    for entry in infra_registry.sdks:
+        entry_type = entry.type or _infer_sdk_type(entry)
+        desc = f"source: {entry.source}"
+        tools: list[tuple[str, str | None, str | None]] = []
+        try:
+            pkg = importlib.import_module(entry.name)
+            for toolset_name, cls in _iter_toolsets(pkg):
+                for method_name, method in inspect.getmembers(cls, inspect.isfunction):
+                    if method_name.startswith("_"):
+                        continue
+                    docmodel = _parse_fern_method_doc(method)
+                    tools.append((f"{toolset_name}.{method_name}", docmodel.description, docmodel.signature))
+        except Exception:
+            tools = []
+        entries.append((entry.name, entry_type, desc, tools))
+
+    for entry in infra_registry.mcps:
+        desc = entry.description or f"transport: {entry.transport}"
+        tools: list[tuple[str, str | None, str | None]] = []
+        try:
+            tool_items = list_tools_sync(entry)
+            for tool_item in tool_items:
+                if not tool_item.name:
+                    continue
+                tools.append((tool_item.name, tool_item.description, None))
+        except Exception:
+            tools = []
+        entries.append((entry.name, "mcp", desc, tools))
+
+    for entry in infra_registry.python:
+        desc = entry.description or f"path: {entry.path}"
+        tools: list[tuple[str, str | None, str | None]] = []
+        module_name = entry.module or name_module(entry.name)
+        module = sys.modules.get(module_name)
+        ns_name = getattr(module, "__namespace__", module_name) if module else module_name
+        ns_model = registry.get_namespace(ns_name)
+        if ns_model:
+            for toolset in sorted(ns_model.toolsets.values(), key=lambda item: item.name):
+                for tool in sorted(toolset.tools.values(), key=lambda item: item.name):
+                    tools.append((f"{toolset.name}.{tool.name}", tool.docmodel.description, tool.docmodel.signature))
+            for tool in sorted(ns_model.tools.values(), key=lambda item: item.name):
+                tools.append((tool.name, tool.docmodel.description, tool.docmodel.signature))
+        entries.append((entry.name, "python", desc, tools))
+
+    for entry in infra_registry.cmd:
+        desc = entry.description or f"command: {entry.command}"
+        tools = [(entry.name, entry.description, None)]
+        entries.append((entry.name, "cmd", desc, tools))
+
+    if not entries:
+        lines.append("No infra tools registered. Run `mtp add ...` first.")
+        return "\n".join(lines).strip()
+
+    for name, entry_type, desc, tools in sorted(entries, key=lambda item: item[0]):
+        lines.append(f"## {name}")
+        lines.append(f"type: {entry_type}")
+        lines.append(f"import: from mtp import {name}")
+        if desc:
+            lines.append(desc)
+        lines.append("")
+        if not tools:
+            lines.append("No tools discovered.")
+            lines.append("")
+            continue
+        for tool_name, tool_desc, tool_sig in tools:
+            lines.append(f"### {tool_name}")
+            if tool_desc:
+                lines.append(tool_desc)
+            if tool_sig:
+                lines.append(_md_code(tool_sig))
+            lines.append("")
+
+    return "\n".join(lines).strip()
 
 
 def _get_mcp_entry(namespace_name: str, registry: InfraRegistry) -> Any | None:

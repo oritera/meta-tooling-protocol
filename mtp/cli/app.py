@@ -89,6 +89,31 @@ def _alias_cmd(command: str) -> str:
         return command
     return Path(tokens[0]).stem or tokens[0]
 
+
+def _split_cmd_value(command: str) -> tuple[str, list[str]]:
+    if not command:
+        _fail("Command is required.")
+    tokens = shlex.split(command, posix=os.name != "nt")
+    if not tokens:
+        _fail("Command is required.")
+    return tokens[0], tokens[1:]
+
+
+def _format_cmd_value(tokens: list[str]) -> str:
+    if os.name == "nt":
+        return subprocess.list2cmdline(tokens)
+    return shlex.join(tokens)
+
+
+def _resolve_cmd_path(cmd_name: str) -> Path | None:
+    candidate = Path(cmd_name).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    if candidate.exists() and candidate.is_file():
+        return candidate.resolve()
+    return None
+
+
 def _infra_root(infra_path: Path | None) -> Path:
     if infra_path:
         return infra_path.parent
@@ -97,6 +122,10 @@ def _infra_root(infra_path: Path | None) -> Path:
 
 def _sdk_root(infra_path: Path | None) -> Path:
     return _infra_root(infra_path) / "sdks"
+
+
+def _infra_cmd_root(infra_path: Path | None) -> Path:
+    return _infra_root(infra_path) / "infra" / "cmd"
 
 
 def _cleanup_paths(*paths: Path) -> None:
@@ -678,6 +707,49 @@ def _add_python(
     console.print(f"[green]Path:[/green] {stored_path}")
 
 
+def _capture_cmd_help(
+    *,
+    cmd_name: str,
+    cmd_args: list[str],
+    base_args: list[str],
+    shell: bool,
+    cwd: str | None,
+    env: dict[str, str],
+) -> str | None:
+    help_tokens = [cmd_name, *cmd_args, *base_args, "--help"]
+    exec_env = dict(os.environ)
+    exec_env.update(env)
+    try:
+        if shell:
+            cmd_str = _format_cmd_value(help_tokens)
+            result = subprocess.run(
+                cmd_str,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd=cwd,
+                env=exec_env,
+                shell=True,
+            )
+        else:
+            result = subprocess.run(
+                help_tokens,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd=cwd,
+                env=exec_env,
+                shell=False,
+            )
+    except Exception:
+        return None
+    output = (result.stdout or "").strip()
+    err = (result.stderr or "").strip()
+    if err:
+        output = "\n".join([output, err]).strip() if output else err
+    return output or None
+
+
 def _add_cmd(
     *,
     target: str,
@@ -694,39 +766,99 @@ def _add_cmd(
     show_header("Cmd Add", "Register command tools", console)
     registry = load_registry(infra_path)
 
-    cmd_value = command or target
-    if not cmd_value:
+    if not command:
         _fail("Command is required.")
-
-    alias = name or (target if command else _alias_cmd(cmd_value))
+    cmd_value = command
+    cmd_name, cmd_args = _split_cmd_value(command)
+    env_values = _parse_kv(env)
+    alias = name or target
     if registry.get_cmd(alias) and not force:
         _fail(f"Command entry already exists: {alias} (use --force to overwrite)")
+
+    cmd_path = _resolve_cmd_path(cmd_name)
+    stored_path: Path | None = None
+    if cmd_path:
+        which_path = shutil.which(cmd_path.name)
+        if which_path:
+            try:
+                if Path(which_path).resolve().samefile(cmd_path):
+                    cmd_path = None
+            except FileNotFoundError:
+                pass
+        if cmd_path:
+            path_env = os.environ.get("PATH", "")
+            path_items = [p.strip().lower() for p in path_env.split(os.pathsep) if p.strip()]
+            if str(cmd_path.parent).lower() in path_items:
+                cmd_path = None
+        if cmd_path:
+            cmd_root = _infra_cmd_root(infra_path)
+            dest_dir = cmd_root / alias
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = dest_dir / cmd_path.name
+            same_target = False
+            if dest_path.exists():
+                try:
+                    same_target = dest_path.resolve() == cmd_path
+                except FileNotFoundError:
+                    same_target = False
+            if dest_path.exists() and not same_target:
+                if not force:
+                    _fail(f"Command file already exists: {dest_path} (use --force to overwrite)")
+                if dest_path.is_dir():
+                    shutil.rmtree(dest_path)
+                else:
+                    dest_path.unlink()
+            if not same_target:
+                try:
+                    shutil.copy2(str(cmd_path), str(dest_path))
+                except Exception as exc:
+                    _fail(f"Failed to copy command to infra: {exc}")
+            stored_path = dest_path
+            cmd_name = str(dest_path)
+    else:
+        if shutil.which(cmd_name) is None:
+            _fail(f"Command not found: {cmd_name} (provide a file path or install it)")
+
+    cmd_value = _format_cmd_value([cmd_name, *cmd_args])
+    base_args = arg or []
+    help_text = _capture_cmd_help(
+        cmd_name=cmd_name,
+        cmd_args=cmd_args,
+        base_args=base_args,
+        shell=shell,
+        cwd=cwd,
+        env=env_values,
+    )
+    desc = description or f"Run command: {cmd_value}"
+    if help_text and "#### Help" not in desc:
+        desc = f"{desc}\n\n#### Help\n\n```text\n{help_text}\n```"
 
     entry = CmdEntry(
         name=alias,
         command=cmd_value,
-        args=arg or [],
+        args=base_args,
         cwd=cwd,
-        env=_parse_kv(env),
+        env=env_values,
         shell=shell,
-        description=description,
+        description=desc,
     )
     registry.upsert_cmd(entry)
     save_registry(registry, infra_path)
 
     console.print(f"[green]Registered command:[/green] {alias}")
     console.print(f"[green]Command:[/green] {cmd_value} {' '.join(entry.args)}")
+    if stored_path:
+        console.print(f"[green]Command stored:[/green] {stored_path}")
 
 
 @app.command()
 def add(
-    target: str = typer.Argument(..., help="MCP query, SDK name, Python path, or command"),
-    python_: bool = typer.Option(False, "--python", help="Treat target as a Python path"),
-    openapi: bool = typer.Option(False, "--openapi", help="Treat target as an OpenAPI/gRPC name"),
-    cmd: bool = typer.Option(False, "--cmd", help="Treat target as a command to wrap"),
+    target: str = typer.Argument(..., help="Infra name, MCP query, or command"),
+    python_path: str | None = typer.Option(None, "--python", help="Python file or package path"),
+    openapi_source: str | None = typer.Option(None, "--openapi", help="OpenAPI/gRPC spec URL or path"),
+    cmd_value: str | None = typer.Option(None, "--cmd", help="Command string or executable path"),
     # OpenAPI options
     api_type: str | None = typer.Option(None, "--type", help="openapi or grpc"),
-    source: str | None = typer.Option(None, "--source", help="Spec URL (http/https, file://..., or local path)"),
     group: str = typer.Option(infra_cli.DEFAULT_GENERATOR_GROUP, "--group", help="Generator group"),
     org: str = typer.Option(infra_cli.DEFAULT_FERN_ORG, "--org", help="Generator organization"),
     generator_version: str = typer.Option(infra_cli.DEFAULT_FERN_CLI_VERSION, "--generator-version"),
@@ -737,7 +869,7 @@ def add(
     version: str = typer.Option("latest", "--version", help="Registry version to resolve"),
     transport: str | None = typer.Option(None, "--transport", help="stdio or streamhttp"),
     registry_type: str | None = typer.Option(None, "--registry-type", help="Prefer a registry type (npm/pypi/oci/nuget/mcpb)"),
-    command: str | None = typer.Option(None, "--command", help="Override stdio command or set command for --cmd"),
+    command: str | None = typer.Option(None, "--command", help="Override stdio command for MCP"),
     arg: list[str] = typer.Option(None, "--arg", help="Extra args for stdio command or --cmd"),
     env: list[str] = typer.Option(None, "--env", help="KEY=VALUE for environment variables"),
     header: list[str] = typer.Option(None, "--header", help="KEY=VALUE for HTTP headers"),
@@ -752,16 +884,19 @@ def add(
     """
     Add MCP, OpenAPI/gRPC, Python, or command tools.
     """
-    flags = [python_, openapi, cmd]
+    openapi_value = openapi_source
+    if cmd_value is not None and command:
+        _fail("Use --cmd for command tools; --command is for MCP.")
+    flags = [bool(python_path), bool(openapi_value), cmd_value is not None]
     if sum(1 for flag in flags if flag) > 1:
         _fail("Choose only one of --python, --openapi, or --cmd.")
-    if openapi:
-        if not source:
-            _fail("--source is required for --openapi.")
+    if openapi_value is not None:
+        if not openapi_value:
+            _fail("OpenAPI source is required.")
         _add_openapi(
             name=target,
             api_type=api_type,
-            source=source,
+            source=openapi_value,
             group=group,
             org=org,
             generator_version=generator_version,
@@ -770,20 +905,22 @@ def add(
             force=force,
         )
         return
-    if python_:
+    if python_path:
         _add_python(
-            path=Path(target),
-            name=name,
+            path=Path(python_path),
+            name=name or target,
             module=module,
             infra_path=infra,
             force=force,
         )
         return
-    if cmd:
+    if cmd_value is not None:
+        if not cmd_value:
+            _fail("Command is required.")
         _add_cmd(
             target=target,
             name=name,
-            command=command,
+            command=cmd_value,
             arg=arg,
             env=env,
             cwd=cwd,
@@ -846,7 +983,7 @@ def _doc_openapi(
     show_header("Infra Docs", "Generate infra docs (OpenAPI/gRPC)", console)
     registry = load_registry(infra_path)
     if not registry.sdks:
-        _fail("No infra SDKs registered. Run `mtp add --openapi` first.")
+        _fail("No infra SDKs registered. Run `mtp add <name> --openapi <spec>` first.")
     try:
         sys.path.insert(0, str(_sdk_root(infra_path)))
         content = generate_docs(
@@ -883,11 +1020,7 @@ def _doc_auto(
         if namespace is None:
             if registry.sdks:
                 sys.path.insert(0, str(_sdk_root(infra_path)))
-                content = generate_docs(generator="openapi", registry=registry)
-            elif registry.mcps:
-                content = generate_docs(generator="mcp", registry=registry)
-            else:
-                content = generate_help()
+            content = generate_help(infra_registry=registry)
         else:
             if registry.sdks:
                 sys.path.insert(0, str(_sdk_root(infra_path)))

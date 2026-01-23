@@ -99,15 +99,15 @@ class MCPServer:
         descriptions = tool_descriptions()
         registered: set[str] = set()
 
-        def exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
+        def python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
             active = ensure_instance(self._instance)
             self._instance = active
             if notebook_path:
                 active.set_notebook_path(notebook_path)
             return active.exec(code=code)
 
-        tool(name="exec", description=descriptions["exec"])(exec)
-        registered.add("exec")
+        tool(name="python_exec", description=descriptions["python_exec"])(python_exec)
+        registered.add("python_exec")
         if self._aggregate:
             self._register_aggregate_tools(server, registered)
 

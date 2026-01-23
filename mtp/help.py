@@ -14,7 +14,7 @@ __all__ = [
 
 def tool_descriptions() -> dict[str, str]:
     return {
-        "exec": exec_description(),
+        "python_exec": exec_description(),
     }
 
 

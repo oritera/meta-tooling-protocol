@@ -360,7 +360,7 @@ namespace("mtp")
 class RuntimeTools:
     """Runtime helpers exposed for docs and in-process use."""
 
-    @tool()
+    @tool(name="python_exec")
     def exec(
         self,
         code: str,

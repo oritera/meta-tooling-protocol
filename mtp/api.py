@@ -52,9 +52,9 @@ class APIAdapter:
             return instance
 
         @app.post(
-            f"{path}/exec",
+            f"{path}/python_exec",
             response_model=BlockingOutput,
-            operation_id="exec",
+            operation_id="python_exec",
             description=exec_description(),
             responses={
                 200: {
@@ -72,7 +72,7 @@ class APIAdapter:
                 }
             },
         )
-        async def exec_mtp(request: BlockingInput) -> BlockingOutput:
+        async def python_exec_mtp(request: BlockingInput) -> BlockingOutput:
             instance_id = request.instance_id or "default"
             instance = _get_instance(instance_id, notebook_path=request.notebook_path)
             return _execute(request, instance)
