@@ -1,5 +1,5 @@
 """
-Pydantic tooling adapter.
+Pydantic adapter for MTP.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from .core.io import BlockingInput, BlockingOutput
 from .core.runtime import Instance, ensure_instance
 from .help import exec_description
 
-__all__ = ["PydanticTooling"]
+__all__ = ["PydanticAdapter"]
 
 
 def _execute(
@@ -25,8 +25,8 @@ def _execute(
     )
 
 
-class PydanticTooling:
-    """Expose tooling as a Pydantic-compatible function tool."""
+class PydanticAdapter:
+    """Expose MTP as a Pydantic-compatible function tool."""
 
     def __init__(
         self,
@@ -38,6 +38,6 @@ class PydanticTooling:
         def _tool(request: BlockingInput) -> BlockingOutput:
             return _execute(request, self._instance)
 
-        _tool.__name__ = "meta_tooling"
+        _tool.__name__ = "mtp"
         _tool.__doc__ = exec_description()
         return _tool

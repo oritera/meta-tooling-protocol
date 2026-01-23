@@ -1,5 +1,5 @@
 """
-Infra command - generate internal SDKs via Fern.
+Infra command - generate internal SDKs from OpenAPI or gRPC.
 """
 
 from __future__ import annotations
@@ -20,17 +20,18 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .utils import show_header
-from tooling.core.registry import (
+from mtp.core.registry import (
     InfraRegistry,
     SdkEntry,
     load_registry,
     save_registry,
+    mtp_root,
 )
-from tooling.core.docgen import docs as generate_docs
+from mtp.core.docgen import docs as generate_docs
 
 
 console = Console()
-infra_app = typer.Typer(help="Manage infra SDKs (Fern-based).")
+infra_app = typer.Typer(help="Manage infra SDKs.")
 
 DEFAULT_FERN_ORG = "aide"
 DEFAULT_FERN_CLI_VERSION = "3.35.0"
@@ -43,16 +44,26 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
-def _registry_path() -> Path:
-    return Path.cwd() / "infra.yaml"
+def _registry_path(path: Path | None = None) -> Path:
+    return path or (mtp_root() / "infra.yaml")
 
 
-def _load_registry() -> InfraRegistry:
-    return load_registry(_registry_path())
+def _load_registry(path: Path | None = None) -> InfraRegistry:
+    return load_registry(_registry_path(path))
 
 
-def _save_registry(registry: InfraRegistry) -> None:
-    save_registry(registry, _registry_path())
+def _save_registry(registry: InfraRegistry, path: Path | None = None) -> None:
+    save_registry(registry, _registry_path(path))
+
+
+def _infra_root(infra_path: Path | None) -> Path:
+    if infra_path:
+        return infra_path.parent
+    return mtp_root()
+
+
+def _sdk_root(infra_path: Path | None) -> Path:
+    return _infra_root(infra_path) / "sdks"
 
 
 def _find_entry(registry: InfraRegistry, name: str) -> Optional[SdkEntry]:
@@ -162,7 +173,7 @@ def _write_generators(
 def _run_fern_generate(project_root: Path, group: str) -> None:
     fern_cmd = shutil.which("fern")
     if fern_cmd is None:
-        _fail("fern CLI not found. Install Fern CLI first.")
+        _fail("SDK generator CLI not found. Install the generator CLI first.")
     if fern_cmd.lower().endswith((".cmd", ".bat")):
         cmd = ["cmd", "/c", fern_cmd, "generate", "--group", group]
     else:
@@ -170,7 +181,7 @@ def _run_fern_generate(project_root: Path, group: str) -> None:
     result = subprocess.run(cmd, cwd=project_root, capture_output=True, text=True)
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
-        _fail(f"fern generate failed: {message}")
+        _fail(f"SDK generate failed: {message}")
 
 
 def _cleanup_paths(*paths: Path) -> None:
@@ -191,13 +202,14 @@ def _generate_sdk(
     org: str,
     fern_version: str,
     python_sdk_version: str,
+    infra_path: Path | None,
 ) -> Path:
-    work_root = Path.cwd()
-    cache_root = work_root / ".aide-infra"
+    base_root = _infra_root(infra_path)
+    cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
     fern_project_root = cache_root / "fern" / name
     fern_root = fern_project_root / "fern"
-    sdk_root = work_root / name
+    sdk_root = _sdk_root(infra_path) / name
 
     _cleanup_paths(sources_root, fern_project_root, sdk_root)
     _ensure_dir(sources_root)
@@ -221,7 +233,7 @@ def _generate_sdk(
         python_sdk_version=python_sdk_version,
     )
 
-    console.print(f"[cyan]-> Running Fern generate (group={group})[/cyan]")
+    console.print(f"[cyan]-> Running SDK generator (group={group})[/cyan]")
     _run_fern_generate(fern_project_root, group=group)
     return sdk_root
 
@@ -237,20 +249,21 @@ def infra_add(
         "--source",
         help="Spec URL (http/https, file://..., or local path)",
     ),
-    group: str = typer.Option(DEFAULT_GENERATOR_GROUP, "--group", help="Fern group"),
-    org: str = typer.Option(DEFAULT_FERN_ORG, "--org", help="Fern organization"),
-    fern_version: str = typer.Option(DEFAULT_FERN_CLI_VERSION, "--fern-version"),
+    group: str = typer.Option(DEFAULT_GENERATOR_GROUP, "--group", help="Generator group"),
+    org: str = typer.Option(DEFAULT_FERN_ORG, "--org", help="Generator organization"),
+    fern_version: str = typer.Option(DEFAULT_FERN_CLI_VERSION, "--generator-version"),
     python_sdk_version: str = typer.Option(
         DEFAULT_FERN_PYTHON_SDK_VERSION, "--python-sdk-version"
     ),
+    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
     force: bool = typer.Option(False, "--force", help="Overwrite existing SDK entry"),
 ) -> None:
     """
-    Add an SDK from OpenAPI or gRPC and generate it via Fern.
+    Add an SDK from OpenAPI or gRPC and generate it via the built-in generator.
     """
-    show_header("Infra SDK Generator", "Generate internal SDKs with Fern", console)
+    show_header("Infra SDK Generator", "Generate internal SDKs from OpenAPI/gRPC", console)
 
-    registry = _load_registry()
+    registry = _load_registry(infra)
     existing = _find_entry(registry, name)
     if existing and not force:
         _fail(f"SDK already exists: {name} (use --force to overwrite)")
@@ -270,9 +283,10 @@ def infra_add(
         org=org,
         fern_version=fern_version,
         python_sdk_version=python_sdk_version,
+        infra_path=infra,
     )
     registry.upsert(entry)
-    _save_registry(registry)
+    _save_registry(registry, infra)
     console.print(
         Panel.fit(
             f"[green]SDK generated:[/green] {name}\n"
@@ -283,10 +297,12 @@ def infra_add(
 
 
 @infra_app.command("list")
-def infra_list() -> None:
+def infra_list(
+    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+) -> None:
     """List generated SDKs."""
     show_header("Infra SDK Registry", "Internal SDKs", console)
-    registry = _load_registry()
+    registry = _load_registry(infra)
     table = Table(show_header=True)
     table.add_column("Name", style="cyan")
     table.add_column("Type", style="magenta")
@@ -305,40 +321,43 @@ def infra_list() -> None:
 def infra_remove(
     name: str = typer.Argument(..., help="SDK name"),
     keep_sources: bool = typer.Option(
-        False, "--keep-sources", help="Keep cached sources and Fern config"
+        False, "--keep-sources", help="Keep cached sources and generator config"
     ),
+    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
 ) -> None:
     """Remove an SDK entry and generated output."""
     show_header("Infra SDK Remove", "Remove internal SDKs", console)
 
-    registry = _load_registry()
+    registry = _load_registry(infra)
     entry = _find_entry(registry, name)
     if not entry:
         _fail(f"SDK not found: {name}")
 
-    work_root = Path.cwd()
-    cache_root = work_root / ".aide-infra"
+    base_root = _infra_root(infra)
+    cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
     fern_root = cache_root / "fern" / name
-    sdk_root = work_root / name
+    sdk_root = _sdk_root(infra) / name
 
     _cleanup_paths(sdk_root)
     if not keep_sources:
         _cleanup_paths(sources_root, fern_root)
 
     registry.remove(name)
-    _save_registry(registry)
+    _save_registry(registry, infra)
     console.print(f"[green]Removed SDK:[/green] {name}")
 
 
 @infra_app.command("index")
-def infra_index() -> None:
-    """Regenerate all SDKs from infra.yaml in the current directory."""
+def infra_index(
+    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+) -> None:
+    """Regenerate all SDKs from infra.yaml (default: ~/.mtp/infra.yaml)."""
     show_header("Infra Index", "Regenerate infra SDKs", console)
-    registry = _load_registry()
+    registry = _load_registry(infra)
     for entry in registry.sdks:
         generator = entry.generator or registry.config.default_generator
-        if generator != "fern":
+        if generator not in {"openapi", "fern"}:
             console.print(f"[yellow]skip[/yellow] {entry.name} (generator={generator})")
             continue
         api_type = entry.type or _infer_api_type(entry.source)
@@ -350,6 +369,7 @@ def infra_index() -> None:
             org=DEFAULT_FERN_ORG,
             fern_version=DEFAULT_FERN_CLI_VERSION,
             python_sdk_version=DEFAULT_FERN_PYTHON_SDK_VERSION,
+            infra_path=infra,
         )
         console.print(f"[green]Regenerated SDK:[/green] {entry.name}")
 
@@ -360,19 +380,20 @@ def infra_doc(
     toolset: Optional[str] = typer.Option(None, "--toolset", help="Toolset name (e.g. fingerprint)"),
     tool: Optional[str] = typer.Option(None, "--tool", help="Tool name (e.g. list_pets)"),
     output: Optional[Path] = typer.Option(None, "--output", help="Write docs to file"),
+    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
 ) -> None:
     """Generate multi-level docs for infra SDKs."""
     show_header("Infra Docs", "Generate infra docs", console)
-    registry = _load_registry()
+    registry = _load_registry(infra)
     if not registry.sdks:
-        _fail("No infra SDKs registered. Run `mtp infra add` first.")
+        _fail("No infra SDKs registered. Run `mtp add --openapi` first.")
     try:
-        sys.path.insert(0, str(Path.cwd()))
+        sys.path.insert(0, str(_sdk_root(infra)))
         content = generate_docs(
             namespace=namespace,
             toolset=toolset,
             tool=tool,
-            generator="fern",
+            generator="openapi",
             registry=registry,
         )
     except Exception as exc:

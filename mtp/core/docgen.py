@@ -1,9 +1,10 @@
-"""Unified doc generation for Fern + manual doc registries."""
+"""Unified doc generation for OpenAPI, MCP, and manual doc registries."""
 
 from __future__ import annotations
 
 import importlib
 import inspect
+import json
 import pkgutil
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -11,6 +12,8 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field
 
 from .registry import InfraRegistry, load_registry
+from .python_tools import load_tools
+from .mcp_client import list_tools_sync
 
 __all__ = [
     "DocModel",
@@ -19,6 +22,7 @@ __all__ = [
     "NamespaceModel",
     "Registry",
     "registry",
+    "RegisteredTool",
     "render_sections",
     "help_doc",
     "gendoc",
@@ -29,6 +33,7 @@ __all__ = [
     "register_toolset",
     "register_tool",
     "register_namespace_tool",
+    "iter_registered_tools",
     "DocGenerator",
     "register_generator",
     "get_generator",
@@ -235,11 +240,25 @@ def _is_manual_namespace(name: str) -> bool:
     return registry.get_namespace(name) is not None
 
 
+def _is_mcp_namespace(name: str, infra_registry: InfraRegistry | None = None) -> bool:
+    infra_registry = infra_registry or load_registry()
+    return name in mcp_list_namespaces(infra_registry)
+
+
+def _load_infra(infra_registry: InfraRegistry | None = None) -> None:
+    load_tools(infra_registry)
+    from .infra import cmd as cmd_infra
+
+    cmd_infra.load_cmds(infra_registry)
+
+
 def _all_namespaces(infra_registry: InfraRegistry | None = None) -> list[str]:
     infra_registry = infra_registry or load_registry()
+    _load_infra(infra_registry)
     manual_namespaces = registry.list_namespaces()
     infra_namespaces = fern_list_namespaces(infra_registry)
-    return sorted(set(manual_namespaces + infra_namespaces))
+    mcp_namespaces = mcp_list_namespaces(infra_registry)
+    return sorted(set(manual_namespaces + infra_namespaces + mcp_namespaces))
 
 
 def _split_doc_path(
@@ -269,14 +288,16 @@ def help_doc(
     tool: str | None = None,
     infra_registry: InfraRegistry | None = None,
 ) -> str:
+    infra_registry = infra_registry or load_registry()
+    _load_infra(infra_registry)
     if toolset is None and tool is None and isinstance(namespace, str) and "." in namespace:
-        infra_registry = infra_registry or load_registry()
         namespace, toolset, tool = _split_doc_path(namespace, infra_registry=infra_registry)
     if namespace is None:
         return manual_docs()
-    infra_registry = infra_registry or load_registry()
     if _is_manual_namespace(namespace):
         return manual_docs(namespace, toolset, tool)
+    if _is_mcp_namespace(namespace, infra_registry):
+        return mcp_docs(namespace, toolset, tool, registry=infra_registry)
     if namespace not in fern_list_namespaces(infra_registry):
         return f"Unknown namespace: {namespace}"
     return fern_docs(namespace, toolset, tool, registry=infra_registry)
@@ -284,7 +305,7 @@ def help_doc(
 
 def gendoc(infra_registry: InfraRegistry | None = None) -> str:
     infra_registry = infra_registry or load_registry()
-    return fern_docs(registry=infra_registry)
+    return docs(generator="openapi", registry=infra_registry)
 
 
 def register_namespace(name: str, obj: Any = None) -> None:
@@ -331,6 +352,44 @@ def register_namespace_tool(namespace_name: str, name: str, func: Callable[..., 
         func: Tool function
     """
     registry.register_namespace_tool(namespace_name, name, func)
+
+
+@dataclass(frozen=True)
+class RegisteredTool:
+    namespace: str
+    toolset: str | None
+    name: str
+    func: Any
+    docmodel: DocModel
+    toolset_obj: type | None = None
+
+
+def iter_registered_tools(infra_registry: InfraRegistry | None = None):
+    infra_registry = infra_registry or load_registry()
+    _load_infra(infra_registry)
+    for ns_name in registry.list_namespaces():
+        ns = registry.get_namespace(ns_name)
+        if ns is None:
+            continue
+        for tool in ns.tools.values():
+            yield RegisteredTool(
+                namespace=ns_name,
+                toolset=None,
+                name=tool.name,
+                func=tool.func,
+                docmodel=tool.docmodel,
+                toolset_obj=None,
+            )
+        for ts_name, ts in ns.toolsets.items():
+            for tool in ts.tools.values():
+                yield RegisteredTool(
+                    namespace=ns_name,
+                    toolset=ts_name,
+                    name=tool.name,
+                    func=tool.func,
+                    docmodel=tool.docmodel,
+                    toolset_obj=ts.obj,
+                )
 
 
 
@@ -384,7 +443,13 @@ def tool(name: str | None = None, desc: str | None = None):
             import sys as _sys
 
             module = _sys.modules[func.__module__]
-            namespace_name = cast(str, module.__namespace__)
+            namespace_name = getattr(module, "__namespace__", None)
+            if not namespace_name:
+                namespace_name = module.__name__
+                module.__namespace__ = namespace_name
+                registry.register_namespace(namespace_name, module)
+                module.man = lambda: registry.get_namespace(namespace_name).man()
+            namespace_name = cast(str, namespace_name)
             registry.register_namespace_tool(namespace_name, tool_name, wrapped)
 
         return wrapped
@@ -400,7 +465,13 @@ def toolset(name: str | None = None):
         from typing import cast
 
         module = _sys.modules[cls.__module__]
-        ns = cast(str, module.__namespace__)
+        ns = getattr(module, "__namespace__", None)
+        if not ns:
+            ns = module.__name__
+            module.__namespace__ = ns
+            registry.register_namespace(ns, module)
+            module.man = lambda: registry.get_namespace(ns).man()
+        ns = cast(str, ns)
 
         cls.__toolset_name__ = toolset_name
         cls.__namespace__ = ns
@@ -418,14 +489,17 @@ def toolset(name: str | None = None):
 
 
 def manual_list_namespaces() -> list[str]:
+    _load_infra()
     return registry.list_namespaces()
 
 
 def manual_list_toolsets(namespace_name: str) -> list[str]:
+    _load_infra()
     return registry.list_toolsets(namespace_name)
 
 
 def manual_list_tools(namespace_name: str, toolset_name: str) -> list[str]:
+    _load_infra()
     return registry.list_tools(namespace_name, toolset_name)
 
 
@@ -434,6 +508,7 @@ def manual_docs(
     toolset_name: str | None = None,
     tool_name: str | None = None,
 ) -> str:
+    _load_infra()
     if namespace_name and toolset_name and tool_name:
         tool = registry.get_tool(namespace_name, toolset_name, tool_name)
         if tool is None:
@@ -450,6 +525,91 @@ def manual_docs(
             return f"Unknown namespace: {namespace_name}"
         return namespace.man()
     return "\n\n".join(registry.get_namespace(ns).man() for ns in registry.list_namespaces())
+
+
+def _get_mcp_entry(namespace_name: str, registry: InfraRegistry) -> Any | None:
+    for entry in registry.mcps:
+        if entry.name == namespace_name:
+            return entry
+    return None
+
+
+def mcp_list_namespaces(registry: InfraRegistry | None = None) -> list[str]:
+    registry = registry or load_registry()
+    return sorted({entry.name for entry in registry.mcps if entry.name})
+
+
+def mcp_list_toolsets(namespace_name: str, registry: InfraRegistry | None = None) -> list[str]:
+    return []
+
+
+def mcp_list_tools(
+    namespace_name: str,
+    toolset_name: str | None = None,
+    registry: InfraRegistry | None = None,
+) -> list[str]:
+    registry = registry or load_registry()
+    entry = _get_mcp_entry(namespace_name, registry)
+    if entry is None:
+        return []
+    try:
+        tools = list_tools_sync(entry)
+    except Exception:
+        return []
+    return [tool.name for tool in tools if tool.name]
+
+
+def mcp_docs(
+    namespace: str | None = None,
+    toolset: str | None = None,
+    tool: str | None = None,
+    registry: InfraRegistry | None = None,
+) -> str:
+    registry = registry or load_registry()
+    if tool is None and toolset is not None:
+        tool = toolset
+        toolset = None
+    entries = registry.mcps
+    if namespace:
+        entry = _get_mcp_entry(namespace, registry)
+        if entry is None:
+            return f"Unknown namespace: {namespace}"
+        entries = [entry]
+    if not entries:
+        return "No MCP servers registered. Run `mtp add <name>` first."
+
+    sections: list[str] = []
+    for entry in entries:
+        sections.append(f"# {entry.name}")
+        if entry.description:
+            sections.append(entry.description)
+        if entry.server or entry.version:
+            server_desc = entry.server or "unknown"
+            version_desc = entry.version or "unknown"
+            sections.append(f"Registry: {server_desc}@{version_desc}")
+        sections.append(f"Transport: {entry.transport}")
+        sections.append("")
+        try:
+            tools = list_tools_sync(entry)
+        except Exception as exc:
+            sections.append(f"Failed to fetch tools: {exc}")
+            sections.append("")
+            continue
+        for tool_item in tools:
+            tool_name = tool_item.name
+            if not tool_name:
+                continue
+            if tool and tool_name != tool:
+                continue
+            sections.append(f"## {tool_name}")
+            if tool_item.description:
+                sections.append(tool_item.description)
+            schema = tool_item.input_schema
+            if schema:
+                sections.append(_md_section(3, "Input Schema", _md_code(json.dumps(schema, indent=2), lang="json")))
+            sections.append("")
+        sections.append("")
+    return "\n".join(section for section in sections if section is not None)
 
 
 def _first_line(doc: str | None) -> str:
@@ -595,19 +755,21 @@ def get_generator(name: str) -> DocGenerator:
 
 
 def list_generators() -> list[str]:
-    return sorted(_GENERATORS.keys())
+    return sorted(name for name in _GENERATORS.keys() if name != "fern")
 
 
-def list_namespaces(generator: str = "fern", registry: InfraRegistry | None = None) -> list[str]:
+def list_namespaces(generator: str = "openapi", registry: InfraRegistry | None = None) -> list[str]:
     gen = get_generator(generator)
-    return gen.list_namespaces(registry=registry) if generator == "fern" else gen.list_namespaces()
+    if generator in {"fern", "openapi", "mcp"}:
+        return gen.list_namespaces(registry=registry)
+    return gen.list_namespaces()
 
 
 def list_toolsets(
-    namespace: str, generator: str = "fern", registry: InfraRegistry | None = None
+    namespace: str, generator: str = "openapi", registry: InfraRegistry | None = None
 ) -> list[str]:
     gen = get_generator(generator)
-    if generator == "fern":
+    if generator in {"fern", "openapi", "mcp"}:
         return gen.list_toolsets(namespace, registry=registry)
     return gen.list_toolsets(namespace)
 
@@ -615,11 +777,11 @@ def list_toolsets(
 def list_tools(
     namespace: str,
     toolset: str,
-    generator: str = "fern",
+    generator: str = "openapi",
     registry: InfraRegistry | None = None,
 ) -> list[str]:
     gen = get_generator(generator)
-    if generator == "fern":
+    if generator in {"fern", "openapi", "mcp"}:
         return gen.list_tools(namespace, toolset, registry=registry)
     return gen.list_tools(namespace, toolset)
 
@@ -628,11 +790,11 @@ def docs(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    generator: str = "fern",
+    generator: str = "openapi",
     registry: InfraRegistry | None = None,
 ) -> str:
     gen = get_generator(generator)
-    if generator == "fern":
+    if generator in {"fern", "openapi", "mcp"}:
         return gen.docs(namespace=namespace, toolset=toolset, tool=tool, registry=registry)
     return gen.docs(namespace_name=namespace, toolset_name=toolset, tool_name=tool)
 
@@ -647,11 +809,29 @@ register_generator(
     ),
 )
 register_generator(
+    "openapi",
+    DocGenerator(
+        list_namespaces=fern_list_namespaces,
+        list_toolsets=fern_list_toolsets,
+        list_tools=fern_list_tools,
+        docs=fern_docs,
+    ),
+)
+register_generator(
     "manual",
     DocGenerator(
         list_namespaces=manual_list_namespaces,
         list_toolsets=manual_list_toolsets,
         list_tools=manual_list_tools,
         docs=manual_docs,
+    ),
+)
+register_generator(
+    "mcp",
+    DocGenerator(
+        list_namespaces=mcp_list_namespaces,
+        list_toolsets=mcp_list_toolsets,
+        list_tools=mcp_list_tools,
+        docs=mcp_docs,
     ),
 )

@@ -1,5 +1,5 @@
 """
-Runtime primitives for tooling.
+Runtime primitives for MTP.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ __all__ = [
 ]
 
 
-_current_instance: ContextVar[Optional["Instance"]] = ContextVar("tooling_instance", default=None)
+_current_instance: ContextVar[Optional["Instance"]] = ContextVar("mtp_instance", default=None)
 _global_heap: Dict[str, Any] = {}
 _heap_locks: Dict[str, threading.Lock] = {}
 
@@ -51,7 +51,7 @@ def _lock_for(key: str) -> threading.Lock:
     return _heap_locks[key]
 
 
-def _tooling_help(obj: Any = None) -> str:
+def _mtp_help(obj: Any = None) -> str:
     from .docgen import help_doc
 
     if obj is None:
@@ -126,7 +126,7 @@ def heap_try_lock(key: str) -> bool:
 
 
 class Instance(BaseModel):
-    """Runtime instance for tooling."""
+    """Runtime instance for mtp."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -141,7 +141,7 @@ class Instance(BaseModel):
         super().__init__(**data)
         if "heap" not in data or data.get("heap") is None:
             self.heap = _global_heap
-        self.register_builtin("help", _tooling_help)
+        self.register_builtin("help", _mtp_help)
         cwd = str(Path.cwd())
         if cwd not in sys.path:
             sys.path.insert(0, cwd)
@@ -353,7 +353,7 @@ def close_instance() -> None:
     clear_instance()
 
 
-namespace("tooling")
+namespace("mtp")
 
 
 @toolset("runtime")

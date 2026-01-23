@@ -1,5 +1,5 @@
 """
-Shared help text for tooling adapters.
+Shared help text for MTP adapters.
 """
 
 from __future__ import annotations
