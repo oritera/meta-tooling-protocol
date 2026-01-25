@@ -10,6 +10,7 @@ Install optional dependencies before running:
 
 Examples:
 
+- `nano.py`
 - `ai.py`
 - `langchain_adapter.py`
 

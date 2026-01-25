@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
-from .registry import McpEntry
+from .registry import McpInfra
 
 __all__ = [
     "list_tools_sync",
@@ -102,7 +102,7 @@ def _resolve_streamable_http_client():
     raise ImportError("mcp streamable-http client is required. Install with: pip install \"mtp[mcp]\"")
 
 
-def _build_stdio_params(entry: McpEntry, StdioServerParameters):
+def _build_stdio_params(entry: McpInfra, StdioServerParameters):
     if not entry.command:
         raise MCPClientError("MCP stdio server missing command.")
     params = {"command": entry.command, "args": entry.args or []}
@@ -162,7 +162,7 @@ def _streamable_kwargs(client: Any, headers: dict[str, Any] | None) -> dict[str,
     return {}
 
 
-async def _with_session(entry: McpEntry, call):
+async def _with_session(entry: McpInfra, call):
     ClientSession, StdioServerParameters = _resolve_mcp_objects()
     transport = _normalize_transport(entry.transport)
 
@@ -188,7 +188,7 @@ async def _with_session(entry: McpEntry, call):
     return await run(streamable_http_client(entry.url))
 
 
-async def _list_tools_async(entry: McpEntry) -> list[ToolInfo]:
+async def _list_tools_async(entry: McpInfra) -> list[ToolInfo]:
     result = await _with_session(entry, lambda session: session.list_tools())
     tools = _extract_tools(result)
     if not tools:
@@ -204,12 +204,12 @@ def _run_sync(coro):
     raise MCPClientError("Cannot run MCP client in an active event loop.")
 
 
-def list_tools_sync(entry: McpEntry) -> list[ToolInfo]:
+def list_tools_sync(entry: McpInfra) -> list[ToolInfo]:
     return _run_sync(_list_tools_async(entry))
 
 
 async def _call_tool_async(
-    entry: McpEntry,
+    entry: McpInfra,
     tool_name: str,
     arguments: dict[str, Any],
 ) -> ToolCallResult:
@@ -218,7 +218,7 @@ async def _call_tool_async(
 
 
 async def call_tool(
-    entry: McpEntry,
+    entry: McpInfra,
     tool_name: str,
     arguments: dict[str, Any],
 ) -> ToolCallResult:
@@ -226,7 +226,7 @@ async def call_tool(
 
 
 def call_tool_sync(
-    entry: McpEntry,
+    entry: McpInfra,
     tool_name: str,
     arguments: dict[str, Any],
 ) -> ToolCallResult:

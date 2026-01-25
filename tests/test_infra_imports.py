@@ -6,7 +6,15 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from mtp.core.registry import CmdEntry, InfraRegistry, McpEntry, PythonEntry, SdkEntry, save_registry
+from mtp.core.registry import (
+    CmdInfra,
+    CmdTool,
+    InfraManager,
+    McpInfra,
+    OpenApiInfra,
+    PythonInfra,
+    save_infra,
+)
 
 
 @contextmanager
@@ -34,16 +42,22 @@ class InfraImportTests(TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             infra_path = tmp_path / "infra.yaml"
-            registry = InfraRegistry(
-                cmd=[
-                    CmdEntry(
+            registry = InfraManager(
+                infras=[
+                    CmdInfra(
+                        type="cmd",
                         name="hello_cmd",
-                        command=sys.executable,
-                        args=["-c", "print('ok')"],
+                        tools=[
+                            CmdTool(
+                                name="hello_cmd",
+                                command=sys.executable,
+                                args=["-c", "print('ok')"],
+                            )
+                        ],
                     )
                 ]
             )
-            save_registry(registry, infra_path)
+            save_infra(registry, infra_path)
 
             with _infra_env(infra_path):
                 _clear_mtp_attr("hello_cmd")
@@ -76,16 +90,17 @@ class InfraImportTests(TestCase):
                 encoding="utf-8",
             )
 
-            registry = InfraRegistry(
-                python=[
-                    PythonEntry(
+            registry = InfraManager(
+                infras=[
+                    PythonInfra(
+                        type="python",
                         name="mytools",
                         path=str(tool_path),
                         module="mtp_dynamic.mytools_test",
                     )
                 ]
             )
-            save_registry(registry, infra_path)
+            save_infra(registry, infra_path)
 
             with _infra_env(infra_path):
                 _clear_mtp_attr("mytools")
@@ -102,16 +117,16 @@ class InfraImportTests(TestCase):
             sdk_pkg.mkdir(parents=True, exist_ok=True)
             (sdk_pkg / "__init__.py").write_text("NAME = 'cyberhub'\n", encoding="utf-8")
 
-            registry = InfraRegistry(
-                sdks=[
-                    SdkEntry(
+            registry = InfraManager(
+                infras=[
+                    OpenApiInfra(
+                        type="openapi",
                         name="cyberhub",
                         source="https://example.com/openapi.json",
-                        type="openapi",
                     )
                 ]
             )
-            save_registry(registry, infra_path)
+            save_infra(registry, infra_path)
 
             with _infra_env(infra_path):
                 _clear_mtp_attr("cyberhub")
@@ -124,16 +139,17 @@ class InfraImportTests(TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             infra_path = tmp_path / "infra.yaml"
-            registry = InfraRegistry(
-                mcps=[
-                    McpEntry(
+            registry = InfraManager(
+                infras=[
+                    McpInfra(
+                        type="mcp",
                         name="github",
                         transport="stdio",
                         command="dummy",
                     )
                 ]
             )
-            save_registry(registry, infra_path)
+            save_infra(registry, infra_path)
 
             with _infra_env(infra_path):
                 _clear_mtp_attr("github")

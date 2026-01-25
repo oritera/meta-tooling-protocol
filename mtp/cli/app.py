@@ -29,7 +29,18 @@ from mtp.core.mcp_registry import (
     fetch_server,
     fetch_servers,
 )
-from mtp.core.registry import CmdEntry, McpEntry, PythonEntry, load_registry, save_registry, mtp_root
+from mtp.core.registry import (
+    CmdInfra,
+    CmdTool,
+    InfraManager,
+    McpInfra,
+    OpenApiInfra,
+    PythonInfra,
+    load_infra,
+    save_infra,
+    MTP_ROOT,
+    REGISTRY_PATH_DEFAULT,
+)
 from mtp.core.python_tools import (
     import_module,
     name_module,
@@ -39,7 +50,7 @@ from mtp.core.python_tools import (
 )
 from mtp.core.venv import ensure_venv, install_packages, venv_root
 from mtp.api import APIAdapter
-from mtp.mcp_server import MCPServer
+from mtp.mcp_server import MCPAdapter
 from mtp.core.mcp_client import list_tools_sync
 
 
@@ -117,7 +128,7 @@ def _resolve_cmd_path(cmd_name: str) -> Path | None:
 def _infra_root(infra_path: Path | None) -> Path:
     if infra_path:
         return infra_path.parent
-    return mtp_root()
+    return MTP_ROOT
 
 
 def _sdk_root(infra_path: Path | None) -> Path:
@@ -276,7 +287,7 @@ def _infer_api_type(source: str) -> str:
     return "grpc" if path.lower().endswith(".proto") else "openapi"
 
 
-def _list_infra_lines(registry) -> list[str]:
+def _list_infra_lines(registry: InfraManager) -> list[str]:
     lines: list[str] = []
     for entry in registry.sdks:
         entry_type = entry.type or _infer_api_type(entry.source)
@@ -309,16 +320,21 @@ def _list_infra_lines(registry) -> list[str]:
             details.append(f"desc={desc}")
         lines.append(f"python {entry.name} - {', '.join(details)}")
     for entry in registry.cmd:
-        cmd = " ".join([entry.command, *entry.args]).strip()
-        details = [f"command={cmd}"]
-        if entry.cwd:
-            details.append(f"cwd={entry.cwd}")
-        if entry.shell:
-            details.append("shell=true")
-        desc = _first_line(entry.description)
-        if desc:
-            details.append(f"desc={desc}")
-        lines.append(f"cmd {entry.name} - {', '.join(details)}")
+        if len(entry.tools) == 1:
+            tool = entry.tools[0]
+            cmd = " ".join([tool.command, *tool.args]).strip()
+            details = [f"command={cmd}"]
+            if tool.cwd:
+                details.append(f"cwd={tool.cwd}")
+            if tool.shell:
+                details.append("shell=true")
+            desc = _first_line(tool.description)
+            if desc:
+                details.append(f"desc={desc}")
+            lines.append(f"cmd {entry.name} - {', '.join(details)}")
+        else:
+            tool_names = ",".join(tool.name for tool in entry.tools)
+            lines.append(f"cmd {entry.name} - tools={tool_names}")
     return lines
 
 
@@ -333,17 +349,17 @@ def install(
     Initialize infra from infra.yaml.
     """
     show_header("MTP Install", "Initialize infra (OpenAPI, MCP, deps)", console)
-    registry = load_registry(infra)
+    registry = load_infra(infra)
     did_work = False
 
-    if registry.dependencies and not skip_deps:
+    if registry.dependency and not skip_deps:
         venv_root_path = venv_root(True)
         try:
             venv_python = ensure_venv(venv_root_path)
-            install_packages(venv_python, registry.dependencies)
+            install_packages(venv_python, registry.dependency)
         except RuntimeError as exc:
             _fail(str(exc))
-        console.print(f"[green]Infra deps installed:[/green] {' '.join(registry.dependencies)}")
+        console.print(f"[green]Infra deps installed:[/green] {' '.join(registry.dependency)}")
         console.print(f"[green]Venv:[/green] {venv_root_path}")
         did_work = True
 
@@ -379,7 +395,7 @@ def list_infra(
 ) -> None:
     """List infra registry entries."""
     show_header("MTP Infra", "List infra entries", console)
-    registry = load_registry(infra)
+    registry = load_infra(infra)
     lines = _list_infra_lines(registry)
     if not lines:
         console.print("[yellow]No infra entries registered.[/yellow]")
@@ -398,29 +414,15 @@ def remove_infra(
 ) -> None:
     """Remove infra registry entries by name."""
     show_header("MTP Remove", "Remove infra entries", console)
-    registry = load_registry(infra)
-    removed: list[str] = []
-
-    if registry.get(name):
-        _remove_sdk_output(name, infra, keep_sources)
-        registry.remove(name)
-        removed.append("sdk")
-    if registry.get_mcp(name):
-        registry.remove_mcp(name)
-        removed.append("mcp")
-    if registry.get_python(name):
-        registry.remove_python(name)
-        removed.append("python")
-    if registry.get_cmd(name):
-        registry.remove_cmd(name)
-        removed.append("cmd")
-
-    if not removed:
+    registry = load_infra(infra)
+    entry = registry.get(name)
+    if entry is None:
         _fail(f"Infra entry not found: {name}")
-
-    save_registry(registry, infra)
-    for kind in removed:
-        console.print(f"[green]Removed {kind}:[/green] {name}")
+    if isinstance(entry, OpenApiInfra):
+        _remove_sdk_output(name, infra, keep_sources)
+    registry.remove(name)
+    save_infra(registry, infra)
+    console.print(f"[green]Removed {entry.type}:[/green] {name}")
 
 
 def _parse_pip_targets(args: list[str]) -> list[str]:
@@ -498,13 +500,13 @@ def pip_cmd(
 
     targets = _parse_pip_targets(full_args)
     if targets:
-        registry = load_registry(infra)
-        existing = set(registry.dependencies)
+        registry = load_infra(infra)
+        existing = set(registry.dependency)
         for item in targets:
             if item not in existing:
-                registry.dependencies.append(item)
+                registry.dependency.append(item)
                 existing.add(item)
-        save_registry(registry, infra)
+        save_infra(registry, infra)
         console.print(f"[green]Dependencies recorded:[/green] {', '.join(targets)}")
 
     console.print(result.stdout.strip() or "[green]pip ok[/green]")
@@ -552,10 +554,11 @@ def _add_mcp(
     force: bool,
 ) -> None:
     show_header("MCP Add", "Register MCP servers from the registry", console)
-    registry = load_registry(infra_path)
+    registry = load_infra(infra_path)
     alias = name or query
-    if registry.get_mcp(alias) and not force:
-        _fail(f"MCP entry already exists: {alias} (use --force to overwrite)")
+    existing = registry.get(alias)
+    if existing and not force:
+        _fail(f"Infra entry already exists: {alias} (use --force to overwrite)")
 
     registry_type = registry_type.lower() if registry_type else None
 
@@ -648,7 +651,8 @@ def _add_mcp(
     if selected_remote:
         metadata["remote"] = selected_remote.model_dump(exclude_none=True)
 
-    entry = McpEntry(
+    entry = McpInfra(
+        type="mcp",
         name=alias,
         transport=desired_transport or "stdio",
         command=cmd,
@@ -664,8 +668,8 @@ def _add_mcp(
         metadata=metadata,
     )
 
-    registry.upsert_mcp(entry)
-    save_registry(registry, infra_path)
+    registry.upsert(entry)
+    save_infra(registry, infra_path)
     console.print(f"[green]Registered MCP:[/green] {alias}")
     console.print(f"[green]Transport:[/green] {entry.transport}")
     if entry.command:
@@ -683,14 +687,15 @@ def _add_python(
     force: bool,
 ) -> None:
     show_header("Python Add", "Register Python tools", console)
-    registry = load_registry(infra_path)
+    registry = load_infra(infra_path)
 
     resolved = resolve_path(path.expanduser())
     alias = name or alias_path(resolved)
     module_name = module or name_module(alias)
 
-    if registry.get_python(alias) and not force:
-        _fail(f"Python entry already exists: {alias} (use --force to overwrite)")
+    existing = registry.get(alias)
+    if existing and not force:
+        _fail(f"Infra entry already exists: {alias} (use --force to overwrite)")
 
     try:
         import_module(resolved, module_name)
@@ -699,9 +704,9 @@ def _add_python(
 
     stored_path = store_path(resolved, base=Path.cwd())
 
-    entry = PythonEntry(name=alias, path=stored_path, module=module_name)
-    registry.upsert_python(entry)
-    save_registry(registry, infra_path)
+    entry = PythonInfra(type="python", name=alias, path=stored_path, module=module_name)
+    registry.upsert(entry)
+    save_infra(registry, infra_path)
 
     console.print(f"[green]Registered Python module:[/green] {alias}")
     console.print(f"[green]Path:[/green] {stored_path}")
@@ -764,7 +769,7 @@ def _add_cmd(
     force: bool,
 ) -> None:
     show_header("Cmd Add", "Register command tools", console)
-    registry = load_registry(infra_path)
+    registry = load_infra(infra_path)
 
     if not command:
         _fail("Command is required.")
@@ -772,8 +777,9 @@ def _add_cmd(
     cmd_name, cmd_args = _split_cmd_value(command)
     env_values = _parse_kv(env)
     alias = name or target
-    if registry.get_cmd(alias) and not force:
-        _fail(f"Command entry already exists: {alias} (use --force to overwrite)")
+    existing = registry.get(alias)
+    if existing and not force:
+        _fail(f"Infra entry already exists: {alias} (use --force to overwrite)")
 
     cmd_path = _resolve_cmd_path(cmd_name)
     stored_path: Path | None = None
@@ -833,7 +839,7 @@ def _add_cmd(
     if help_text and "#### Help" not in desc:
         desc = f"{desc}\n\n#### Help\n\n```text\n{help_text}\n```"
 
-    entry = CmdEntry(
+    tool = CmdTool(
         name=alias,
         command=cmd_value,
         args=base_args,
@@ -842,8 +848,9 @@ def _add_cmd(
         shell=shell,
         description=desc,
     )
-    registry.upsert_cmd(entry)
-    save_registry(registry, infra_path)
+    entry = CmdInfra(type="cmd", name=alias, tools=[tool])
+    registry.upsert(entry)
+    save_infra(registry, infra_path)
 
     console.print(f"[green]Registered command:[/green] {alias}")
     console.print(f"[green]Command:[/green] {cmd_value} {' '.join(entry.args)}")
@@ -981,7 +988,7 @@ def _doc_openapi(
     infra_path: Path | None,
 ) -> None:
     show_header("Infra Docs", "Generate infra docs (OpenAPI/gRPC)", console)
-    registry = load_registry(infra_path)
+    registry = load_infra(infra_path)
     if not registry.sdks:
         _fail("No infra SDKs registered. Run `mtp add <name> --openapi <spec>` first.")
     try:
@@ -991,7 +998,7 @@ def _doc_openapi(
             toolset=toolset,
             tool=tool,
             generator="openapi",
-            registry=registry,
+            infra=registry,
         )
     except Exception as exc:
         _fail(f"Failed to generate docs: {exc}")
@@ -1015,21 +1022,16 @@ def _doc_auto(
     infra_path: Path | None,
 ) -> None:
     show_header("Infra Docs", "Generate infra docs", console)
-    registry = load_registry(infra_path)
+    registry = load_infra(infra_path)
     try:
-        if namespace is None:
-            if registry.sdks:
-                sys.path.insert(0, str(_sdk_root(infra_path)))
-            content = generate_help(infra_registry=registry)
-        else:
-            if registry.sdks:
-                sys.path.insert(0, str(_sdk_root(infra_path)))
-            content = generate_help(
-                namespace=namespace,
-                toolset=toolset,
-                tool=tool,
-                infra_registry=registry,
-            )
+        if registry.sdks:
+            sys.path.insert(0, str(_sdk_root(infra_path)))
+        content = generate_help(
+            namespace=namespace,
+            toolset=toolset,
+            tool=tool,
+            infra=registry,
+        )
     except Exception as exc:
         _fail(f"Failed to generate docs: {exc}")
 
@@ -1051,14 +1053,14 @@ def doc_mcp(
     infra: Path | None = typer.Option(None, "--infra", help="Path to infra.yaml"),
 ) -> None:
     show_header("MCP Docs", "Generate MCP docs via MCP client", console)
-    registry = load_registry(infra)
+    registry = load_infra(infra)
     try:
         content = generate_docs(
             namespace=namespace,
             toolset=None,
             tool=tool,
             generator="mcp",
-            registry=registry,
+            infra=registry,
         )
     except Exception as exc:
         _fail(f"Failed to generate MCP docs: {exc}")
@@ -1119,7 +1121,7 @@ def mcp(
     """
     if transport != "stdio":
         show_header("MTP MCP", "Serve mtp MCP server", console)
-    mtp = MCPServer(
+    mtp = MCPAdapter(
         aggregate=aggregate,
         namespace=namespace,
         toolset=toolset,

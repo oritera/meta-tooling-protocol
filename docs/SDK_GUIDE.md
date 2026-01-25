@@ -381,39 +381,39 @@ curl -X POST http://localhost:8000/mtp/python_exec \
 ### MCP 服务器
 
 ```python
-from mtp import MCPServer
+from mtp import MCPAdapter
 
 # 基础服务器
-server = MCPServer()
+server = MCPAdapter()
 server.serve_stdio()  # stdio 模式
 
 # HTTP 模式
-server = MCPServer()
+server = MCPAdapter()
 server.serve_http(host="0.0.0.0", port=8000, path="/mcp")
 ```
 
 **聚合模式 - 暴露所有注册的工具：**
 
 ```python
-from mtp import MCPServer
+from mtp import MCPAdapter
 
-server = MCPServer(aggregate=True)
+server = MCPAdapter(aggregate=True)
 server.serve_stdio()
 ```
 
 **过滤特定工具：**
 
 ```python
-from mtp import MCPServer
+from mtp import MCPAdapter
 
 # 只暴露特定命名空间
-server = MCPServer(aggregate=True, namespace="myapi")
+server = MCPAdapter(aggregate=True, namespace="myapi")
 
 # 只暴露特定工具集
-server = MCPServer(aggregate=True, namespace="myapi", toolset="math")
+server = MCPAdapter(aggregate=True, namespace="myapi", toolset="math")
 
 # 只暴露特定工具
-server = MCPServer(aggregate=True, namespace="myapi", toolset="math", tool="add")
+server = MCPAdapter(aggregate=True, namespace="myapi", toolset="math", tool="add")
 ```
 
 ### Pydantic 适配器
@@ -445,10 +445,11 @@ MTP 提供 MCP 客户端用于调用外部 MCP 服务器。
 
 ```python
 from mtp.core.mcp_client import list_tools_sync, call_tool_sync
-from mtp.core.registry import McpEntry
+from mtp.core.registry import McpInfra
 
 # 定义 MCP 服务器
-entry = McpEntry(
+entry = McpInfra(
+    type="mcp",
     name="github",
     transport="stdio",
     command="npx",
@@ -471,10 +472,11 @@ print(result.content)
 ```python
 import asyncio
 from mtp.core.mcp_client import call_tool
-from mtp.core.registry import McpEntry
+from mtp.core.registry import McpInfra
 
 async def main():
-    entry = McpEntry(
+    entry = McpInfra(
+        type="mcp",
         name="github",
         transport="stdio",
         command="npx",
@@ -537,6 +539,6 @@ asyncio.run(main())
 | 类 | 描述 |
 |---|---|
 | `APIAdapter` | FastAPI 适配器 |
-| `MCPServer` | MCP 服务器适配器 |
+| `MCPAdapter` | MCP 服务器适配器 |
 | `PydanticAdapter` | Pydantic 适配器 |
 | `LangchainAdapter` | LangChain 适配器 |

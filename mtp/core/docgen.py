@@ -7,12 +7,11 @@ import inspect
 import json
 import pkgutil
 import sys
-from dataclasses import dataclass
 from typing import Any, Callable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from .registry import InfraRegistry, load_registry
+from .registry import InfraManager, OpenApiInfra, load_infra
 from .python_tools import load_tools, name_module
 from .mcp_client import list_tools_sync
 
@@ -44,6 +43,7 @@ __all__ = [
     "list_tools",
     "docs",
 ]
+
 
 
 def _md_section(level: int, title: str, *content: str) -> str:
@@ -254,35 +254,35 @@ def _is_manual_namespace(name: str) -> bool:
     return registry.get_namespace(name) is not None
 
 
-def _is_mcp_namespace(name: str, infra_registry: InfraRegistry | None = None) -> bool:
-    infra_registry = infra_registry or load_registry()
-    return name in mcp_list_namespaces(infra_registry)
+def _is_mcp_namespace(name: str, infra: InfraManager | None = None) -> bool:
+    infra = infra or load_infra()
+    return name in mcp_list_namespaces(infra)
 
 
-def _load_infra(infra_registry: InfraRegistry | None = None) -> None:
-    load_tools(infra_registry)
+def _load_infra(infra: InfraManager | None = None) -> None:
+    load_tools(infra)
     from .infra import cmd as cmd_infra
 
-    cmd_infra.load_cmds(infra_registry)
+    cmd_infra.load_cmds(infra)
 
 
-def _all_namespaces(infra_registry: InfraRegistry | None = None) -> list[str]:
-    infra_registry = infra_registry or load_registry()
-    _load_infra(infra_registry)
+def _all_namespaces(infra: InfraManager | None = None) -> list[str]:
+    infra = infra or load_infra()
+    _load_infra(infra)
     manual_namespaces = registry.list_namespaces()
-    infra_namespaces = fern_list_namespaces(infra_registry)
-    mcp_namespaces = mcp_list_namespaces(infra_registry)
+    infra_namespaces = fern_list_namespaces(infra)
+    mcp_namespaces = mcp_list_namespaces(infra)
     return sorted(set(manual_namespaces + infra_namespaces + mcp_namespaces))
 
 
 def _split_doc_path(
     path: str,
-    infra_registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> tuple[str | None, str | None, str | None]:
     parts = [part for part in path.split(".") if part]
     if not parts:
         return None, None, None
-    namespaces = _all_namespaces(infra_registry=infra_registry)
+    namespaces = _all_namespaces(infra=infra)
     for idx in range(len(parts), 0, -1):
         candidate = ".".join(parts[:idx])
         if candidate in namespaces:
@@ -300,26 +300,29 @@ def help_doc(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    infra_registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> str:
-    infra_registry = infra_registry or load_registry()
-    _load_infra(infra_registry)
+    infra = infra or load_infra()
+    _load_infra(infra)
     if toolset is None and tool is None and isinstance(namespace, str) and "." in namespace:
-        namespace, toolset, tool = _split_doc_path(namespace, infra_registry=infra_registry)
+        namespace, toolset, tool = _split_doc_path(namespace, infra=infra)
     if namespace is None:
-        return combined_docs(infra_registry)
+        if tool is None and toolset is not None:
+            tool = toolset
+            toolset = None
+        return combined_docs(infra, tool=tool)
     if _is_manual_namespace(namespace):
         return manual_docs(namespace, toolset, tool)
-    if _is_mcp_namespace(namespace, infra_registry):
-        return mcp_docs(namespace, toolset, tool, registry=infra_registry)
-    if namespace not in fern_list_namespaces(infra_registry):
+    if _is_mcp_namespace(namespace, infra):
+        return mcp_docs(namespace, toolset, tool, infra=infra)
+    if namespace not in fern_list_namespaces(infra):
         return f"Unknown namespace: {namespace}"
-    return fern_docs(namespace, toolset, tool, registry=infra_registry)
+    return fern_docs(namespace, toolset, tool, infra=infra)
 
 
-def gendoc(infra_registry: InfraRegistry | None = None) -> str:
-    infra_registry = infra_registry or load_registry()
-    return docs(generator="openapi", registry=infra_registry)
+def gendoc(infra: InfraManager | None = None) -> str:
+    infra = infra or load_infra()
+    return docs(generator="openapi", infra=infra)
 
 
 def register_namespace(name: str, obj: Any = None) -> None:
@@ -368,8 +371,9 @@ def register_namespace_tool(namespace_name: str, name: str, func: Callable[..., 
     registry.register_namespace_tool(namespace_name, name, func)
 
 
-@dataclass(frozen=True)
-class RegisteredTool:
+class RegisteredTool(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     namespace: str
     toolset: str | None
     name: str
@@ -378,9 +382,21 @@ class RegisteredTool:
     toolset_obj: type | None = None
 
 
-def iter_registered_tools(infra_registry: InfraRegistry | None = None):
-    infra_registry = infra_registry or load_registry()
-    _load_infra(infra_registry)
+class InfraToolDoc(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    description: str | None = None
+    signature: str | None = None
+    toolset: str | None = None
+
+
+InfraEntry = tuple[str, str, str | None, list[InfraToolDoc]]
+
+
+def iter_registered_tools(infra: InfraManager | None = None):
+    infra = infra or load_infra()
+    _load_infra(infra)
     for ns_name in registry.list_namespaces():
         ns = registry.get_namespace(ns_name)
         if ns is None:
@@ -564,48 +580,64 @@ def _append_toolset_docs(lines: list[str], toolset: ToolsetModel) -> None:
         _append_tool_doc(lines, tool)
 
 
-def combined_docs(infra_registry: InfraRegistry | None = None) -> str:
-    infra_registry = infra_registry or load_registry()
-    _load_infra(infra_registry)
+def _tool_filter_match(tool_filter: str, tool: Any) -> bool:
+    name = getattr(tool, "name", None)
+    toolset = getattr(tool, "toolset", None)
+    if name == tool_filter:
+        return True
+    if toolset and name and tool_filter in {toolset, f"{toolset}.{name}"}:
+        return True
+    if isinstance(name, str) and "." in name and name.split(".")[-1] == tool_filter:
+        return True
+    return False
+
+
+def combined_docs(infra: InfraManager | None = None, tool: str | None = None) -> str:
+    infra = infra or load_infra()
+    _load_infra(infra)
     lines: list[str] = []
 
     mtp_ns = registry.get_namespace("mtp")
     if mtp_ns:
-        lines.append("# mtp")
-        if mtp_ns.docmodel.description:
-            lines.append(mtp_ns.docmodel.description)
-        lines.append("")
-
         runtime_toolset = mtp_ns.toolsets.get("runtime")
-        if runtime_toolset:
-            lines.append("## runtime")
-            if runtime_toolset.docmodel.description:
-                lines.append(runtime_toolset.docmodel.description)
-            lines.append("")
-
-        lines.append("## builtin")
-        lines.append("")
         builtin_tools: list[ToolModel] = []
         if runtime_toolset:
             builtin_tools.extend(runtime_toolset.tools.values())
         builtin_tools.extend(mtp_ns.tools.values())
-        if builtin_tools:
-            for tool in sorted(builtin_tools, key=lambda item: item.name):
-                _append_tool_doc(lines, tool)
-        else:
-            lines.append("No builtin tools registered.")
+        if tool is not None:
+            builtin_tools = [t for t in builtin_tools if _tool_filter_match(tool, t)]
+
+        if tool is None or builtin_tools:
+            lines.append("# mtp")
+            if mtp_ns.docmodel.description:
+                lines.append(mtp_ns.docmodel.description)
             lines.append("")
+
+            if runtime_toolset:
+                lines.append("## runtime")
+                if runtime_toolset.docmodel.description:
+                    lines.append(runtime_toolset.docmodel.description)
+                lines.append("")
+
+            lines.append("## builtin")
+            lines.append("")
+            if builtin_tools:
+                for tool_item in sorted(builtin_tools, key=lambda item: item.name):
+                    _append_tool_doc(lines, tool_item)
+            elif tool is None:
+                lines.append("No builtin tools registered.")
+                lines.append("")
 
     lines.append("# infra")
     lines.append("Registered external tools from infra.yaml.")
     lines.append("")
 
-    entries: list[tuple[str, str, str | None, list[tuple[str, str | None, str | None]]]] = []
+    entries: list[InfraEntry] = []
 
-    for entry in infra_registry.sdks:
+    for entry in infra.sdks:
         entry_type = entry.type or _infer_sdk_type(entry)
         desc = f"source: {entry.source}"
-        tools: list[tuple[str, str | None, str | None]] = []
+        tools: list[InfraToolDoc] = []
         try:
             pkg = importlib.import_module(entry.name)
             for toolset_name, cls in _iter_toolsets(pkg):
@@ -613,27 +645,48 @@ def combined_docs(infra_registry: InfraRegistry | None = None) -> str:
                     if method_name.startswith("_"):
                         continue
                     docmodel = _parse_fern_method_doc(method)
-                    tools.append((f"{toolset_name}.{method_name}", docmodel.description, docmodel.signature))
+                    tools.append(
+                        InfraToolDoc(
+                            name=method_name,
+                            toolset=toolset_name,
+                            description=docmodel.description,
+                            signature=docmodel.signature,
+                        )
+                    )
         except Exception:
             tools = []
+        if tool is not None:
+            tools = [t for t in tools if _tool_filter_match(tool, t)]
+            if not tools and entry.name != tool:
+                continue
         entries.append((entry.name, entry_type, desc, tools))
 
-    for entry in infra_registry.mcps:
+    for entry in infra.mcps:
         desc = entry.description or f"transport: {entry.transport}"
-        tools: list[tuple[str, str | None, str | None]] = []
+        tools: list[InfraToolDoc] = []
         try:
             tool_items = list_tools_sync(entry)
             for tool_item in tool_items:
                 if not tool_item.name:
                     continue
-                tools.append((tool_item.name, tool_item.description, None))
+                tools.append(
+                    InfraToolDoc(
+                        name=tool_item.name,
+                        toolset=entry.name,
+                        description=tool_item.description,
+                    )
+                )
         except Exception:
             tools = []
+        if tool is not None:
+            tools = [t for t in tools if _tool_filter_match(tool, t)]
+            if not tools and entry.name != tool:
+                continue
         entries.append((entry.name, "mcp", desc, tools))
 
-    for entry in infra_registry.python:
+    for entry in infra.python:
         desc = entry.description or f"path: {entry.path}"
-        tools: list[tuple[str, str | None, str | None]] = []
+        tools: list[InfraToolDoc] = []
         module_name = entry.module or name_module(entry.name)
         module = sys.modules.get(module_name)
         ns_name = getattr(module, "__namespace__", module_name) if module else module_name
@@ -641,18 +694,48 @@ def combined_docs(infra_registry: InfraRegistry | None = None) -> str:
         if ns_model:
             for toolset in sorted(ns_model.toolsets.values(), key=lambda item: item.name):
                 for tool in sorted(toolset.tools.values(), key=lambda item: item.name):
-                    tools.append((f"{toolset.name}.{tool.name}", tool.docmodel.description, tool.docmodel.signature))
+                    tools.append(
+                        InfraToolDoc(
+                            name=tool.name,
+                            toolset=toolset.name,
+                            description=tool.docmodel.description,
+                            signature=tool.docmodel.signature,
+                        )
+                    )
             for tool in sorted(ns_model.tools.values(), key=lambda item: item.name):
-                tools.append((tool.name, tool.docmodel.description, tool.docmodel.signature))
+                tools.append(
+                    InfraToolDoc(
+                        name=tool.name,
+                        toolset=entry.name,
+                        description=tool.docmodel.description,
+                        signature=tool.docmodel.signature,
+                    )
+                )
+        if tool is not None:
+            tools = [t for t in tools if _tool_filter_match(tool, t)]
+            if not tools and entry.name != tool:
+                continue
         entries.append((entry.name, "python", desc, tools))
 
-    for entry in infra_registry.cmd:
-        desc = entry.description or f"command: {entry.command}"
-        tools = [(entry.name, entry.description, None)]
-        entries.append((entry.name, "cmd", desc, tools))
+    cmd_groups: dict[str, list[InfraToolDoc]] = {}
+    for entry in infra.cmd_entries():
+        namespace = entry.namespace or entry.name
+        toolset = entry.toolset or namespace
+        tool_name = entry.name
+        tools = cmd_groups.setdefault(namespace, [])
+        tools.append(InfraToolDoc(name=tool_name, toolset=toolset, description=entry.description))
+    for namespace, tools in cmd_groups.items():
+        if tool is not None and namespace != tool:
+            tools = [t for t in tools if _tool_filter_match(tool, t)]
+            if not tools:
+                continue
+        entries.append((namespace, "cmd", None, tools))
 
     if not entries:
-        lines.append("No infra tools registered. Run `mtp add ...` first.")
+        if tool is None:
+            lines.append("No infra tools registered. Run `mtp add ...` first.")
+        else:
+            lines.append(f"No infra tools matched: {tool}")
         return "\n".join(lines).strip()
 
     for name, entry_type, desc, tools in sorted(entries, key=lambda item: item[0]):
@@ -666,40 +749,55 @@ def combined_docs(infra_registry: InfraRegistry | None = None) -> str:
             lines.append("No tools discovered.")
             lines.append("")
             continue
-        for tool_name, tool_desc, tool_sig in tools:
-            lines.append(f"### {tool_name}")
-            if tool_desc:
-                lines.append(tool_desc)
-            if tool_sig:
-                lines.append(_md_code(tool_sig))
-            lines.append("")
+        if any(tool_item.toolset for tool_item in tools):
+            toolsets: dict[str, list[InfraToolDoc]] = {}
+            for tool_item in tools:
+                toolsets.setdefault(tool_item.toolset or "default", []).append(tool_item)
+            for toolset_name, tool_items in sorted(toolsets.items()):
+                lines.append(f"### {toolset_name}")
+                lines.append("")
+                for tool_item in sorted(tool_items, key=lambda item: item.name):
+                    lines.append(f"#### {tool_item.name}")
+                    if tool_item.description:
+                        lines.append(tool_item.description)
+                    if tool_item.signature:
+                        lines.append(_md_code(tool_item.signature))
+                    lines.append("")
+        else:
+            for tool_item in tools:
+                lines.append(f"### {tool_item.name}")
+                if tool_item.description:
+                    lines.append(tool_item.description)
+                if tool_item.signature:
+                    lines.append(_md_code(tool_item.signature))
+                lines.append("")
 
     return "\n".join(lines).strip()
 
 
-def _get_mcp_entry(namespace_name: str, registry: InfraRegistry) -> Any | None:
-    for entry in registry.mcps:
+def _get_mcp_entry(namespace_name: str, infra: InfraManager) -> Any | None:
+    for entry in infra.mcps:
         if entry.name == namespace_name:
             return entry
     return None
 
 
-def mcp_list_namespaces(registry: InfraRegistry | None = None) -> list[str]:
-    registry = registry or load_registry()
-    return sorted({entry.name for entry in registry.mcps if entry.name})
+def mcp_list_namespaces(infra: InfraManager | None = None) -> list[str]:
+    infra = infra or load_infra()
+    return sorted({entry.name for entry in infra.mcps if entry.name})
 
 
-def mcp_list_toolsets(namespace_name: str, registry: InfraRegistry | None = None) -> list[str]:
-    return []
+def mcp_list_toolsets(namespace_name: str, infra: InfraManager | None = None) -> list[str]:
+    return [namespace_name]
 
 
 def mcp_list_tools(
     namespace_name: str,
     toolset_name: str | None = None,
-    registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> list[str]:
-    registry = registry or load_registry()
-    entry = _get_mcp_entry(namespace_name, registry)
+    infra = infra or load_infra()
+    entry = _get_mcp_entry(namespace_name, infra)
     if entry is None:
         return []
     try:
@@ -713,15 +811,15 @@ def mcp_docs(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> str:
-    registry = registry or load_registry()
+    infra = infra or load_infra()
     if tool is None and toolset is not None:
         tool = toolset
         toolset = None
-    entries = registry.mcps
+    entries = infra.mcps
     if namespace:
-        entry = _get_mcp_entry(namespace, registry)
+        entry = _get_mcp_entry(namespace, infra)
         if entry is None:
             return f"Unknown namespace: {namespace}"
         entries = [entry]
@@ -805,18 +903,24 @@ def _iter_toolsets(pkg: Any) -> list[tuple[str, type]]:
     return toolsets
 
 
-def fern_list_namespaces(registry: InfraRegistry | None = None) -> list[str]:
-    registry = registry or load_registry()
-    return sorted({entry.name for entry in registry.sdks if entry.name})
+def fern_list_namespaces(infra: InfraManager | None = None) -> list[str]:
+    infra = infra or load_infra()
+    return sorted({entry.name for entry in infra.sdks if entry.name})
 
 
-def fern_list_toolsets(namespace_name: str, registry: InfraRegistry | None = None) -> list[str]:
-    pkg = importlib.import_module(namespace_name)
+def fern_list_toolsets(namespace_name: str, infra: InfraManager | None = None) -> list[str]:
+    entry = (infra or load_infra()).get(namespace_name)
+    if not isinstance(entry, OpenApiInfra):
+        return []
+    pkg = importlib.import_module(entry.name)
     return [name for name, _ in _iter_toolsets(pkg)]
 
 
-def fern_list_tools(namespace_name: str, toolset_name: str, registry: InfraRegistry | None = None) -> list[str]:
-    pkg = importlib.import_module(namespace_name)
+def fern_list_tools(namespace_name: str, toolset_name: str, infra: InfraManager | None = None) -> list[str]:
+    entry = (infra or load_infra()).get(namespace_name)
+    if not isinstance(entry, OpenApiInfra):
+        return []
+    pkg = importlib.import_module(entry.name)
     for name, cls in _iter_toolsets(pkg):
         if name != toolset_name:
             continue
@@ -844,13 +948,16 @@ def fern_docs(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> str:
-    registry = registry or load_registry()
+    infra = infra or load_infra()
     sections: list[str] = []
-    namespaces = [namespace] if namespace else fern_list_namespaces(registry)
+    namespaces = [namespace] if namespace else fern_list_namespaces(infra)
     for ns in namespaces:
-        pkg = importlib.import_module(ns)
+        entry = infra.get(ns)
+        if not isinstance(entry, OpenApiInfra):
+            continue
+        pkg = importlib.import_module(entry.name)
         sections.append(f"# {ns}")
         entry_client = _find_entry_client(pkg)
         if entry_client is not None:
@@ -883,8 +990,9 @@ def fern_docs(
     return "\n".join(s for s in sections if s is not None)
 
 
-@dataclass(frozen=True)
-class DocGenerator:
+class DocGenerator(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     list_namespaces: Callable[..., list[str]]
     list_toolsets: Callable[..., list[str]]
     list_tools: Callable[..., list[str]]
@@ -908,19 +1016,19 @@ def list_generators() -> list[str]:
     return sorted(name for name in _GENERATORS.keys() if name != "fern")
 
 
-def list_namespaces(generator: str = "openapi", registry: InfraRegistry | None = None) -> list[str]:
+def list_namespaces(generator: str = "openapi", infra: InfraManager | None = None) -> list[str]:
     gen = get_generator(generator)
     if generator in {"fern", "openapi", "mcp"}:
-        return gen.list_namespaces(registry=registry)
+        return gen.list_namespaces(infra=infra)
     return gen.list_namespaces()
 
 
 def list_toolsets(
-    namespace: str, generator: str = "openapi", registry: InfraRegistry | None = None
+    namespace: str, generator: str = "openapi", infra: InfraManager | None = None
 ) -> list[str]:
     gen = get_generator(generator)
     if generator in {"fern", "openapi", "mcp"}:
-        return gen.list_toolsets(namespace, registry=registry)
+        return gen.list_toolsets(namespace, infra=infra)
     return gen.list_toolsets(namespace)
 
 
@@ -928,11 +1036,11 @@ def list_tools(
     namespace: str,
     toolset: str,
     generator: str = "openapi",
-    registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> list[str]:
     gen = get_generator(generator)
     if generator in {"fern", "openapi", "mcp"}:
-        return gen.list_tools(namespace, toolset, registry=registry)
+        return gen.list_tools(namespace, toolset, infra=infra)
     return gen.list_tools(namespace, toolset)
 
 
@@ -941,11 +1049,11 @@ def docs(
     toolset: str | None = None,
     tool: str | None = None,
     generator: str = "openapi",
-    registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> str:
     gen = get_generator(generator)
     if generator in {"fern", "openapi", "mcp"}:
-        return gen.docs(namespace=namespace, toolset=toolset, tool=tool, registry=registry)
+        return gen.docs(namespace=namespace, toolset=toolset, tool=tool, infra=infra)
     return gen.docs(namespace_name=namespace, toolset_name=toolset, tool_name=tool)
 
 

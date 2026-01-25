@@ -12,7 +12,7 @@ from ..docgen import (
     list_toolsets as _list_toolsets,
     list_tools as _list_tools,
 )
-from ..registry import InfraRegistry
+from ..registry import InfraManager
 
 __all__ = [
     "list_namespaces",
@@ -22,22 +22,22 @@ __all__ = [
 ]
 
 
-def list_namespaces(registry: InfraRegistry | None = None) -> list[str]:
-    return _list_namespaces(generator="openapi", registry=registry)
+def list_namespaces(infra: InfraManager | None = None) -> list[str]:
+    return _list_namespaces(generator="openapi", infra=infra)
 
 
-def list_toolsets(namespace: str, registry: InfraRegistry | None = None) -> list[str]:
-    return _list_toolsets(namespace, generator="openapi", registry=registry)
+def list_toolsets(namespace: str, infra: InfraManager | None = None) -> list[str]:
+    return _list_toolsets(namespace, generator="openapi", infra=infra)
 
 
-def list_tools(namespace: str, toolset: str, registry: InfraRegistry | None = None) -> list[str]:
-    return _list_tools(namespace, toolset, generator="openapi", registry=registry)
+def list_tools(namespace: str, toolset: str, infra: InfraManager | None = None) -> list[str]:
+    return _list_tools(namespace, toolset, generator="openapi", infra=infra)
 
 
 def docs(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    registry: InfraRegistry | None = None,
+    infra: InfraManager | None = None,
 ) -> str:
-    return _docs(namespace=namespace, toolset=toolset, tool=tool, generator="openapi", registry=registry)
+    return _docs(namespace=namespace, toolset=toolset, tool=tool, generator="openapi", infra=infra)
