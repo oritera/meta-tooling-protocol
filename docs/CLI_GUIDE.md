@@ -239,7 +239,7 @@ mtp install --skip-openapi --skip-mcp
 **安装流程：**
 
 1. 读取 `infra.yaml` 配置
-2. 安装 `dependencies` 中列出的 pip 包
+2. 安装 `dependency` 中列出的 pip 包
 3. 生成 OpenAPI/gRPC SDK
 4. 预取 MCP 服务器工具信息
 5. 加载 Python 模块
@@ -430,60 +430,64 @@ config:
   default_generator: openapi    # 默认 SDK 生成器
 
 # pip 依赖
-dependencies:
+dependency:
   - requests
   - pandas
   - numpy
 
-# OpenAPI/gRPC SDK
-sdks:
+# Infra registry
+infras:
   - name: myapi
-    source: https://api.example.com/openapi.json
     type: openapi
+    source: https://api.example.com/openapi.json
     generator: openapi
 
   - name: grpc_service
-    source: ./protos/service.proto
     type: grpc
+    source: ./protos/service.proto
 
-# MCP 服务器
-mcps:
   - name: github
+    type: mcp
     transport: stdio
     command: npx
     args:
       - "@modelcontextprotocol/server-github"
-    env:
-      GITHUB_TOKEN: "${GITHUB_TOKEN}"
     server: modelcontextprotocol/github
     version: latest
     description: GitHub MCP Server
 
+  - name: mytools
+    type: python
+    path: ./tools
+    description: Local python tools
+
+  - name: scanner
+    type: cmd
+    tools:
+      - name: gogo
+        command: ./gogo.exe
+        description: Fast port scanner
+
   - name: custom_api
+    type: mcp
     transport: streamable-http
     url: https://mcp.example.com/api
     headers:
       Authorization: "Bearer ${API_TOKEN}"
+```
 
-# Python 模块
-python:
-  - name: mytools
-    path: ./tools/mytools.py
-    module: mtp_dynamic.mytools
-    description: 自定义工具模块
+### Cmd 工具调用方式
 
-# 命令行工具
-cmd:
-  - name: curl
-    command: curl
-    args:
-      - "-s"
-    description: HTTP 客户端
+cmd infra 会注册为命名空间（namespace），并自动创建同名 toolset：
 
-  - name: jq
-    command: jq
-    args: []
-    description: JSON 处理器
+```python
+from mtp.infra import scanner
+
+# 单工具同名时可直接调用
+scanner(args=["--version"])
+
+# 多工具时使用 scanner.<tool_name>
+scanner.gogo(args=["--version"])
 ```
 
 ### 环境变量
@@ -491,8 +495,9 @@ cmd:
 配置文件支持环境变量替换：
 
 ```yaml
-mcps:
+infras:
   - name: github
+    type: mcp
     env:
       GITHUB_TOKEN: "${GITHUB_TOKEN}"     # 从环境变量读取
       API_KEY: "${API_KEY:-default}"      # 带默认值

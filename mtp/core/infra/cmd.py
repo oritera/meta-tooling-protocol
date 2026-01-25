@@ -2,7 +2,7 @@
 Command tools registered from infra.yaml.
 
 Usage notes (for AI):
-- Namespace: cmd
+- Namespace: infra name (same as toolset name).
 - Each tool accepts args/input/timeout/cwd/env and returns returncode/stdout/stderr.
 """
 
@@ -13,13 +13,15 @@ import shlex
 import subprocess
 from typing import Any
 
-from ..registry import CmdEntry, InfraRegistry, load_registry
+from ..registry import CmdToolEntry, InfraManager, load_infra, MTP_ROOT
 import sys
 
 __all__ = ["load_cmds"]
 
-_NS = "cmd"
-_loaded: set[str] = set()
+# MTP cmd tools directory
+MTP_CMD_DIR = MTP_ROOT / "infra" / "cmd"
+
+_loaded: set[tuple[str, str, str]] = set()
 
 
 def _split_cmd(command: str) -> tuple[str, list[str]]:
@@ -31,7 +33,7 @@ def _split_cmd(command: str) -> tuple[str, list[str]]:
     return tokens[0], tokens[1:]
 
 
-def _run_cmd(entry: CmdEntry):
+def _run_cmd(entry: CmdToolEntry):
     def run(
         *,
         args: list[str] | None = None,
@@ -46,6 +48,31 @@ def _run_cmd(entry: CmdEntry):
         if env:
             exec_env.update(env)
         exec_cwd = cwd or entry.cwd
+
+        # Resolve command path relative to MTP_CMD_DIR if needed
+        from pathlib import Path
+        cmd_path = Path(base_cmd)
+
+        # If command is relative and contains path separators, try to resolve it
+        if not cmd_path.is_absolute() and (os.sep in base_cmd or '/' in base_cmd):
+            # Try to resolve relative to MTP_CMD_DIR
+            potential_path = MTP_CMD_DIR / base_cmd
+            if potential_path.exists():
+                base_cmd = str(potential_path)
+            else:
+                # Try removing common prefixes like "infra/cmd/" or "infra\cmd\"
+                for prefix in ["infra/cmd/", "infra\\cmd\\", "cmd/"]:
+                    if base_cmd.startswith(prefix):
+                        stripped = base_cmd[len(prefix):]
+                        potential_path = MTP_CMD_DIR / stripped
+                        if potential_path.exists():
+                            base_cmd = str(potential_path)
+                            break
+
+        # Add MTP cmd directory to PATH to prioritize MTP-managed tools
+        if MTP_CMD_DIR.exists():
+            current_path = exec_env.get("PATH", os.environ.get("PATH", ""))
+            exec_env["PATH"] = f"{MTP_CMD_DIR}{os.pathsep}{current_path}"
 
         if entry.shell:
             cmd_parts = [base_cmd, *base_args]
@@ -89,18 +116,23 @@ def _run_cmd(entry: CmdEntry):
     return run
 
 
-def load_cmds(registry: InfraRegistry | None = None) -> list[str]:
-    registry = registry or load_registry()
-    from ..docgen import register_namespace, register_namespace_tool
+def load_cmds(infra: InfraManager | None = None) -> list[str]:
+    infra = infra or load_infra()
+    from ..docgen import register_namespace, register_tool, register_toolset
 
-    register_namespace(_NS, sys.modules[__name__])
     registered: list[str] = []
-    for entry in registry.cmd:
-        if entry.name in _loaded:
-            registered.append(entry.name)
-            continue
+    for entry in infra.cmd_entries():
         tool_fn = _run_cmd(entry)
-        register_namespace_tool(_NS, entry.name, tool_fn)
-        _loaded.add(entry.name)
-        registered.append(entry.name)
+        namespace = entry.namespace or entry.name
+        toolset = entry.toolset or namespace
+        tool_name = entry.name
+        key = (namespace, toolset, tool_name)
+        if key in _loaded:
+            registered.append(tool_name)
+            continue
+        register_namespace(namespace, sys.modules[__name__])
+        register_toolset(namespace, toolset)
+        register_tool(namespace, toolset, tool_name, tool_fn)
+        _loaded.add(key)
+        registered.append(tool_name)
     return registered

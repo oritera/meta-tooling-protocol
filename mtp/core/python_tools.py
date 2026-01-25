@@ -8,7 +8,7 @@ from importlib import util as importlib_util
 from pathlib import Path
 import sys
 
-from .registry import InfraRegistry, load_registry, PythonEntry
+from .registry import InfraManager, PythonInfra, load_infra
 
 __all__ = [
     "load_tools",
@@ -25,7 +25,7 @@ def name_module(alias: str) -> str:
     return f"mtp_dynamic.{safe}"
 
 
-def _module_name(entry: PythonEntry) -> str:
+def _module_name(entry: PythonInfra) -> str:
     if entry.module:
         return entry.module
     return name_module(entry.name)
@@ -75,10 +75,10 @@ def import_module(path: Path, module_name: str) -> None:
         raise RuntimeError(f"Failed to import Python file: {exc}") from exc
 
 
-def load_tools(registry: InfraRegistry | None = None) -> list[str]:
-    registry = registry or load_registry()
+def load_tools(infra: InfraManager | None = None) -> list[str]:
+    infra = infra or load_infra()
     loaded: list[str] = []
-    for entry in registry.python:
+    for entry in infra.python:
         path = resolve_path(entry.path)
         if not path.exists():
             continue

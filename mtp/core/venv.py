@@ -9,12 +9,12 @@ import os
 import subprocess
 import sys
 
-from .registry import mtp_root
+from .registry import MTP_ROOT
 
 
 def venv_root(use_global: bool) -> Path:
     if use_global:
-        return mtp_root() / ".venv"
+        return MTP_ROOT / ".venv"
     return Path.cwd() / ".venv"
 
 

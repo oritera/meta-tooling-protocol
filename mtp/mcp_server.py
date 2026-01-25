@@ -10,15 +10,15 @@ from typing import Any, Optional
 
 from .core.docgen import DocModel, iter_registered_tools
 from .core.mcp_client import call_tool, list_tools_sync
-from .core.registry import load_registry
+from .core.registry import load_infra
 from .core.io import BlockingOutput
 from .core.runtime import Instance, ensure_instance
 from .help import tool_descriptions
 
-__all__ = ["MCPServer"]
+__all__ = ["MCPAdapter"]
 
 
-class MCPServer:
+class MCPAdapter:
     """Expose MTP as MCP stdio or HTTP servers."""
 
     def __init__(
@@ -120,8 +120,8 @@ class MCPServer:
     def _register_aggregate_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
         toolset_instances: dict[type, object] = {}
-        infra_registry = load_registry(self._infra_path)
-        for entry in iter_registered_tools(infra_registry=infra_registry):
+        infra_registry = load_infra(self._infra_path)
+        for entry in iter_registered_tools(infra=infra_registry):
             if not self._match(entry.namespace, entry.toolset, entry.name):
                 continue
             tool_name = self._qualified_tool_name(entry.namespace, entry.toolset, entry.name)
@@ -157,7 +157,7 @@ class MCPServer:
 
     def _register_mcp_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
-        registry = load_registry(self._infra_path)
+        registry = load_infra(self._infra_path)
 
         for entry in registry.mcps:
             try:
@@ -221,4 +221,4 @@ class MCPServer:
                 from mcp.server.fastapi import FastMCP  # type: ignore
                 return FastMCP
             except Exception as exc:
-                raise ImportError("fastmcp is required for MCPServer") from exc
+                raise ImportError("fastmcp is required for MCPAdapter") from exc

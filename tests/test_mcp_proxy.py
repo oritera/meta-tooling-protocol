@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest import TestCase
 
 from mtp.core.mcp_client import ToolCallResult, list_tools_sync
-from mtp.core.registry import InfraRegistry, McpEntry, load_registry, save_registry
-from mtp.mcp_server import MCPServer
+from mtp.core.registry import InfraManager, McpInfra, save_infra
+from mtp.mcp_server import MCPAdapter
 
 
 class DummyServer:
@@ -26,7 +26,8 @@ class McpProxyTests(TestCase):
     def test_proxy_tool_async_call_in_event_loop(self) -> None:
         if shutil.which("npx") is None:
             self.skipTest("npx not available")
-        entry = McpEntry(
+        entry = McpInfra(
+            type="mcp",
             name="playwright",
             transport="stdio",
             command="npx",
@@ -34,11 +35,11 @@ class McpProxyTests(TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp_dir:
             infra_path = Path(tmp_dir) / "infra.yaml"
-            registry = InfraRegistry(mcps=[entry])
-            save_registry(registry, infra_path)
+            registry = InfraManager(infras=[entry])
+            save_infra(registry, infra_path)
 
             server = DummyServer()
-            mtp = MCPServer(aggregate=True, infra_path=infra_path)
+            mtp = MCPAdapter(aggregate=True, infra_path=infra_path)
             mtp._register_mcp_tools(server, set())
 
             tools = [tool for tool in list_tools_sync(entry) if tool.name]

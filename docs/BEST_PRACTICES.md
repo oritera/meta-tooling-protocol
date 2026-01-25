@@ -1,18 +1,201 @@
 # MTP 最佳实践
 
-本文档总结了使用 MTP 的最佳实践和常见模式。
+本文档面向人类开发者，介绍如何有效使用 MTP 构建 AI 应用。
+
+> **注意**：本文档关注架构、集成和部署等人类关心的话题。技术细节（如 heap、instance 管理）已集成到工具文档中，AI 会在使用时自动学习。
 
 ## 目录
 
+- [MTP 是什么](#mtp-是什么)
+- [快速开始](#快速开始)
+- [AI 集成指南](#ai-集成指南)
 - [项目组织](#项目组织)
-- [运行时管理](#运行时管理)
-- [堆操作最佳实践](#堆操作最佳实践)
-- [工具设计原则](#工具设计原则)
-- [错误处理](#错误处理)
-- [性能优化](#性能优化)
-- [安全考虑](#安全考虑)
-- [测试策略](#测试策略)
-- [部署模式](#部署模式)
+- [部署指南](#部署指南)
+- [安全最佳实践](#安全最佳实践)
+- [故障排查](#故障排查)
+
+---
+
+## MTP 是什么
+
+**MTP (Model Tool Protocol)** 是下一代 AI 时代的 infra 管理工具，旨在替代 MCP。
+
+### 核心理念
+
+MTP 的设计理念是：**为 AI Agent 提供统一的工具调用能力**。
+
+- **统一接口**：一个 `python_exec` 工具即可访问所有 infra
+- **自动文档**：AI 通过工具文档自动学习如何使用
+- **状态持久化**：跨调用保持上下文
+- **多源集成**：支持 MCP、OpenAPI、Python、命令行工具
+
+### MTP vs MCP
+
+| 特性 | MCP | MTP |
+|------|-----|-----|
+| 定位 | 协议标准 | 完整的 infra 管理平台 |
+| 工具类型 | 仅 MCP 服务器 | MCP + OpenAPI + Python + 命令行 |
+| 管理方式 | 手动配置 | CLI + 注册表 + 自动化 |
+| AI 集成 | 需要适配 | 原生支持多种 AI 框架 |
+
+---
+
+## 快速开始
+
+### 安装
+
+```bash
+pip install mtp
+```
+
+### 3 分钟上手
+
+1. **注册工具**：
+```bash
+# 添加 GitHub MCP 服务器
+mtp add github --env GITHUB_TOKEN=your_token
+
+# 添加 OpenAPI
+mtp add myapi --openapi https://api.example.com/openapi.json
+
+# 添加命令行工具
+mtp add curl --cmd curl
+```
+
+2. **创建 AI Agent**（只需 7 行代码）：
+```python
+import sys
+from pydantic_ai import Agent
+from mtp import PydanticAdapter
+
+agent = Agent('openai:gpt-4', tools=[PydanticAdapter().tool()])
+print(agent.run_sync(" ".join(sys.argv[1:])).data)
+```
+
+3. **运行**：
+```bash
+python agent.py "使用 GitHub 工具列出我的仓库"
+```
+
+就这么简单！AI 会自动发现并使用你注册的所有工具。
+
+---
+
+## AI 集成指南
+
+### 选择合适的 AI 框架
+
+MTP 支持多种 AI 框架，根据你的需求选择：
+
+| 框架 | 适用场景 | 集成方式 |
+|------|---------|---------|
+| **Pydantic AI** | 新项目、需要类型安全 | `PydanticAdapter().tool()` |
+| **LangChain** | 现有 LangChain 项目 | `LangChainAdapter().tools()` |
+| **Claude Code** | 交互式开发、原型验证 | `mtp mcp --aggregate` |
+| **OpenAI API** | 直接调用 OpenAI | `APIAdapter().app()` |
+
+### Pydantic AI 集成（推荐）
+
+最现代的集成方式，提供完整的类型安全：
+
+```python
+from pydantic import BaseModel
+from pydantic_ai import Agent, ToolOutput
+from mtp import Instance, PydanticAdapter
+
+# 定义输出结构
+class Result(BaseModel):
+    status: str
+    data: dict | None = None
+
+# 创建 Agent
+instance = Instance()
+agent = Agent(
+    model='openai:gpt-4',
+    output_type=ToolOutput(Result),
+    system_prompt="Use python_exec to run code. Set result variable.",
+    tools=[PydanticAdapter(instance).tool()],
+)
+
+# 运行
+result = await agent.run("分析数据并生成报告")
+print(result.output.data)
+```
+
+**优势**：
+- 类型安全的输入输出
+- 异步支持
+- 流式输出
+- 现代 Python 语法
+
+### Claude Code 集成
+
+最简单的集成方式，无需编写代码：
+
+```bash
+# 启动 MCP 服务器
+mtp mcp --aggregate
+```
+
+在 Claude Code 配置中添加：
+```json
+{
+  "mcpServers": {
+    "mtp": {
+      "command": "mtp",
+      "args": ["mcp", "--aggregate"]
+    }
+  }
+}
+```
+
+**使用场景**：
+- 快速原型验证
+- 交互式开发
+- 学习和实验
+- 无需编写代码即可使用所有工具
+
+### LangChain 集成
+
+适合现有 LangChain 项目：
+
+```python
+from langchain.agents import AgentExecutor, create_openai_functions_agent
+from langchain_openai import ChatOpenAI
+from mtp import LangChainAdapter
+
+tools = LangChainAdapter().tools()
+llm = ChatOpenAI(model="gpt-4")
+agent = create_openai_functions_agent(llm, tools, prompt)
+executor = AgentExecutor(agent=agent, tools=tools)
+
+result = executor.invoke({"input": "你的任务"})
+```
+
+### 系统提示最佳实践
+
+好的系统提示能显著提升 AI 的工具使用效果：
+
+```python
+system_prompt = """
+You have access to python_exec tool for running Python code.
+
+Guidelines:
+1. Always set the final output to a variable named 'result'
+2. Use the infra tools available in MTP (check tool documentation)
+3. Handle errors gracefully in your code
+4. Keep code concise and focused
+
+Example:
+result = {'status': 'success', 'data': [1, 2, 3]}
+"""
+```
+
+**关键要素**：
+- 明确工具使用规则
+- 提供示例
+- 说明输出格式
+- 错误处理指导
 
 ---
 
@@ -21,603 +204,65 @@
 ### 推荐的目录结构
 
 ```
-my-project/
+my-ai-project/
 ├── infra.yaml              # MTP 配置文件
-├── tools/                  # 自定义工具目录
-│   ├── __init__.py
-│   ├── data_tools.py       # 数据处理工具
-│   ├── api_tools.py        # API 调用工具
-│   └── utils.py            # 通用工具函数
-├── scripts/                # 脚本目录
-│   ├── setup.py            # 初始化脚本
-│   └── migrate.py          # 迁移脚本
-├── tests/                  # 测试目录
-│   ├── test_tools.py
-│   └── test_integration.py
-└── docs/                   # 文档目录
-    └── TOOLS.md
+├── agent.py                # AI Agent 主程序
+├── prompts/                # 系统提示模板
+│   └── system.txt
+├── tools/                  # 自定义 Python 工具（可选）
+│   └── custom_tools.py
+└── tests/                  # 测试
+    └── test_agent.py
 ```
 
 ### infra.yaml 管理
 
-**开发/生产分离：**
-
+**开发环境**：
 ```yaml
-# infra.dev.yaml - 开发环境
-config:
-  default_generator: openapi
-
-dependencies:
-  - pytest
-  - ipdb
-
-mcps:
+# infra.dev.yaml
+infras:
   - name: github
+    type: mcp
     transport: stdio
     command: npx
     args: ["@modelcontextprotocol/server-github"]
     env:
       GITHUB_TOKEN: "${GITHUB_TOKEN_DEV}"
+
+dependency:
+  - pytest
+  - ipdb
 ```
 
+**生产环境**：
 ```yaml
-# infra.prod.yaml - 生产环境
-config:
-  default_generator: openapi
-
-dependencies:
-  - gunicorn
-
-mcps:
+# infra.prod.yaml
+infras:
   - name: github
-    transport: streamable-http
+    type: mcp
+    transport: streamhttp
     url: https://mcp.internal.company.com/github
     headers:
       Authorization: "Bearer ${GITHUB_TOKEN_PROD}"
+
+dependency:
+  - gunicorn
 ```
 
-**版本控制建议：**
-
-```gitignore
-# .gitignore
-.mtp/
-infra.local.yaml
-*.env
-```
-
----
-
-## 运行时管理
-
-### 实例生命周期
-
-```python
-from mtp import Instance, close_instance
-
-def process_task():
-    """推荐的实例使用模式"""
-    inst = Instance()
-    try:
-        # 执行任务
-        out = inst.exec(code="result = heavy_computation()")
-        return out.result
-    finally:
-        # 确保释放资源
-        close_instance()
-```
-
-### 使用上下文管理器（推荐）
-
-```python
-from contextlib import contextmanager
-from mtp import Instance, set_instance, clear_instance
-
-@contextmanager
-def mtp_session():
-    """MTP 会话上下文管理器"""
-    inst = Instance()
-    set_instance(inst)
-    try:
-        yield inst
-    finally:
-        inst.release_locks()
-        clear_instance()
-
-# 使用
-with mtp_session() as inst:
-    out = inst.exec(code="result = 1 + 1")
-    print(out.result)
-```
-
-### 避免实例泄漏
-
-```python
-# ❌ 不推荐：可能导致资源泄漏
-def bad_example():
-    inst = Instance()
-    out = inst.exec(code="risky_operation()")
-    # 如果抛出异常，资源不会被释放
-
-# ✅ 推荐：使用 try-finally
-def good_example():
-    inst = Instance()
-    try:
-        out = inst.exec(code="risky_operation()")
-        return out.result
-    finally:
-        close_instance()
-```
-
----
-
-## 堆操作最佳实践
-
-### 命名约定
-
-```python
-from mtp import heap_set, heap_get
-
-# ✅ 使用清晰的命名空间前缀
-heap_set("user:current", {"id": 1, "name": "Alice"})
-heap_set("cache:api:users", [...])
-heap_set("config:app", {...})
-
-# ❌ 避免模糊的键名
-heap_set("data", {...})
-heap_set("temp", {...})
-```
-
-### 并发安全
-
-```python
-from mtp import heap_get, heap_set, heap_lock, heap_release
-
-def safe_increment(key: str) -> int:
-    """线程安全的计数器递增"""
-    heap_lock(key)
-    try:
-        value = heap_get(key, default=0)
-        value += 1
-        heap_set(key, value)
-        return value
-    finally:
-        heap_release(key)
-
-# 或使用 lock 参数
-def safe_read_modify_write(key: str):
-    """使用 lock 参数的模式"""
-    value = heap_get(key, lock=True)
-    try:
-        # 修改 value
-        heap_set(key, modified_value)
-    finally:
-        heap_release(key)
-```
-
-### 避免死锁
-
-```python
-# ❌ 可能死锁：嵌套锁定不同的键
-def deadlock_risk():
-    heap_lock("a")
-    heap_lock("b")  # 如果其他线程先锁 b 再锁 a，会死锁
-    # ...
-    heap_release("b")
-    heap_release("a")
-
-# ✅ 按固定顺序锁定
-def no_deadlock():
-    keys = sorted(["a", "b"])  # 总是按字母顺序
-    for k in keys:
-        heap_lock(k)
-    try:
-        # 操作
-        pass
-    finally:
-        for k in reversed(keys):
-            heap_release(k)
-```
-
-### 数据清理
-
-```python
-from mtp import heap_delete, heap_clear, heap_keys
-
-def cleanup_session(prefix: str):
-    """清理特定前缀的所有数据"""
-    for key in heap_keys():
-        if key.startswith(prefix):
-            heap_delete(key)
-
-def cleanup_all():
-    """清理所有数据（谨慎使用）"""
-    heap_clear()
-```
-
----
-
-## 工具设计原则
-
-### 单一职责
-
-```python
-from mtp.core.docgen import namespace, toolset, tool
-
-namespace("myapi")
-
-@toolset("users")
-class UserTools:
-    """用户管理工具集 - 每个工具只做一件事"""
-
-    @tool()
-    def get_user(self, user_id: int) -> dict:
-        """获取单个用户"""
-        pass
-
-    @tool()
-    def list_users(self, page: int = 1, limit: int = 10) -> list:
-        """列出用户（分页）"""
-        pass
-
-    @tool()
-    def create_user(self, name: str, email: str) -> dict:
-        """创建用户"""
-        pass
-
-    # ❌ 避免：一个工具做太多事情
-    # def manage_user(self, action: str, ...):
-    #     if action == "get": ...
-    #     elif action == "create": ...
-```
-
-### 清晰的类型注解
-
-```python
-from typing import Optional, List
-from pydantic import BaseModel
-
-class User(BaseModel):
-    id: int
-    name: str
-    email: str
-
-@tool()
-def search_users(
-    query: str,
-    *,
-    limit: int = 10,
-    include_inactive: bool = False,
-) -> List[User]:
-    """搜索用户
-
-    Args:
-        query: 搜索关键词
-        limit: 返回数量上限
-        include_inactive: 是否包含已停用用户
-
-    Returns:
-        匹配的用户列表
-    """
-    pass
-```
-
-### 完善的文档字符串
-
-```python
-@tool()
-def process_data(
-    data: List[dict],
-    transform: str = "normalize",
-) -> dict:
-    """处理数据并返回统计结果
-
-    对输入数据应用指定的转换，并计算统计信息。
-
-    Args:
-        data: 输入数据列表，每个元素是包含 'value' 键的字典
-        transform: 转换类型，可选值:
-            - "normalize": 归一化到 [0, 1]
-            - "standardize": 标准化（z-score）
-            - "none": 不转换
-
-    Returns:
-        包含以下键的字典:
-        - "count": 数据点数量
-        - "mean": 平均值
-        - "std": 标准差
-        - "transformed": 转换后的数据
-
-    Raises:
-        ValueError: 当 transform 参数无效时
-        KeyError: 当数据元素缺少 'value' 键时
-
-    Example:
-        >>> process_data([{"value": 1}, {"value": 2}])
-        {"count": 2, "mean": 1.5, ...}
-    """
-    pass
-```
-
----
-
-## 错误处理
-
-### 结构化错误返回
-
-```python
-from mtp import Instance
-
-inst = Instance()
-
-out = inst.exec(code="""
-try:
-    result = risky_operation()
-except ValueError as e:
-    result = {"error": "validation_error", "message": str(e)}
-except Exception as e:
-    result = {"error": "unknown_error", "message": str(e)}
-""")
-
-if isinstance(out.result, dict) and "error" in out.result:
-    print(f"Error: {out.result['error']}")
-```
-
-### 检查 traceback
-
-```python
-from mtp import Instance
-
-inst = Instance()
-out = inst.exec(code="1/0")
-
-if out.traceback:
-    print(f"Exception: {out.traceback.exc_type}")
-    print(f"Message: {out.traceback.exc_value}")
-    for frame in out.traceback.frames:
-        print(f"  {frame.filename}:{frame.lineno} in {frame.name}")
-        if frame.line:
-            print(f"    {frame.line}")
-```
-
-### 超时处理
-
-```python
-from mtp import Instance
-
-inst = Instance()
-
-# 设置合理的超时
-out = inst.exec(
-    code="long_running_task()",
-    timeout=60,  # 60 秒超时
-)
-
-if out.traceback and "timeout" in out.traceback.exc_value.lower():
-    print("Task timed out, consider breaking into smaller chunks")
-```
-
----
-
-## 性能优化
-
-### 批量操作
-
-```python
-# ❌ 低效：多次单独执行
-for item in items:
-    inst.exec(code=f"process({item})")
-
-# ✅ 高效：批量执行
-inst.exec(code=f"""
-items = {items}
-results = [process(item) for item in items]
-result = results
-""")
-```
-
-### 缓存中间结果
-
-```python
-from mtp import heap_get, heap_set
-
-def get_expensive_data(key: str):
-    """带缓存的数据获取"""
-    cache_key = f"cache:{key}"
-
-    # 检查缓存
-    cached = heap_get(cache_key)
-    if cached is not None:
-        return cached
-
-    # 计算并缓存
-    data = expensive_computation(key)
-    heap_set(cache_key, data)
-    return data
-```
-
-### 懒加载
-
-```python
-from mtp.core.docgen import namespace, toolset, tool
-
-namespace("myapi")
-
-@toolset("heavy")
-class HeavyTools:
-    """重型工具集 - 懒加载依赖"""
-
-    _client = None
-
-    @property
-    def client(self):
-        if self._client is None:
-            # 只在首次使用时初始化
-            self._client = create_expensive_client()
-        return self._client
-
-    @tool()
-    def query(self, sql: str) -> list:
-        return self.client.execute(sql)
-```
-
----
-
-## 安全考虑
-
-### 输入验证
-
-```python
-import re
-from mtp.core.docgen import tool
-
-@tool()
-def execute_query(table: str, conditions: dict) -> list:
-    """安全的查询执行"""
-    # 验证表名（防止 SQL 注入）
-    if not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', table):
-        raise ValueError(f"Invalid table name: {table}")
-
-    # 使用参数化查询
-    query = f"SELECT * FROM {table} WHERE "
-    params = []
-    for key, value in conditions.items():
-        if not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', key):
-            raise ValueError(f"Invalid column name: {key}")
-        query += f"{key} = ? AND "
-        params.append(value)
-
-    # ...
-```
-
-### 敏感数据处理
-
-```python
-# ❌ 避免：在堆中存储敏感数据
-heap_set("user:password", "secret123")
-
-# ✅ 推荐：使用环境变量
-import os
-api_key = os.environ.get("API_KEY")
-
-# ✅ 推荐：加密存储
-from cryptography.fernet import Fernet
-cipher = Fernet(key)
-heap_set("user:token", cipher.encrypt(token.encode()))
-```
-
-### 代码执行限制
-
-```python
-from mtp import Instance
-
-inst = Instance()
-
-# 限制可用的内置函数
-safe_builtins = {
-    "len": len,
-    "range": range,
-    "str": str,
-    "int": int,
-    "float": float,
-    "list": list,
-    "dict": dict,
-    # 排除危险函数: exec, eval, __import__, open, etc.
-}
-
-out = inst.exec(
-    code=user_provided_code,
-    builtins=safe_builtins,
-)
-```
-
----
-
-## 测试策略
-
-### 单元测试
-
-```python
-import pytest
-from mtp import Instance
-
-def test_basic_execution():
-    inst = Instance()
-    out = inst.exec(code="result = 1 + 1")
-    assert out.result == 2
-    assert out.traceback is None
-
-def test_error_handling():
-    inst = Instance()
-    out = inst.exec(code="1/0")
-    assert out.traceback is not None
-    assert out.traceback.exc_type == "ZeroDivisionError"
-
-def test_persistence():
-    inst = Instance()
-    inst.exec(code="x = 10")
-    out = inst.exec(code="result = x * 2")
-    assert out.result == 20
-```
-
-### 集成测试
-
-```python
-import pytest
-from mtp import heap_set, heap_get, heap_clear
-
-@pytest.fixture(autouse=True)
-def clean_heap():
-    """每个测试前清理堆"""
-    heap_clear()
-    yield
-    heap_clear()
-
-def test_heap_operations():
-    heap_set("test:key", {"value": 42})
-    result = heap_get("test:key")
-    assert result["value"] == 42
-```
-
-### 工具测试
-
-```python
-from mytools import UserTools
-
-def test_create_user():
-    tools = UserTools()
-    user = tools.create_user(name="Alice", email="alice@example.com")
-    assert user["name"] == "Alice"
-    assert "id" in user
-```
-
----
-
-## 部署模式
-
-### 单实例部署
-
-```python
-# 适用于简单场景
-from mtp import MCPServer
-
-server = MCPServer(aggregate=True)
-server.serve_stdio()
-```
-
-### 多实例部署（使用 Gunicorn）
-
-```python
-# app.py
-from mtp import APIAdapter
-
-adapter = APIAdapter()
-app = adapter.app(path="/mtp")
-```
-
+**环境切换**：
 ```bash
-# 启动多 worker
-gunicorn app:app -w 4 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000
+# 开发
+export MTP_INFRA=./infra.dev.yaml
+python agent.py
+
+# 生产
+export MTP_INFRA=./infra.prod.yaml
+python agent.py
 ```
+
+---
+
+## 部署指南
 
 ### Docker 部署
 
@@ -626,48 +271,210 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# 安装依赖
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# 复制代码
 COPY . .
 
-# 安装 MTP 工具
+# 初始化 MTP 工具
 RUN mtp install --infra ./infra.yaml
 
 EXPOSE 8000
 
-CMD ["mtp", "api", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "agent.py"]
 ```
 
-```yaml
-# docker-compose.yml
-version: "3.8"
-services:
-  mtp:
-    build: .
-    ports:
-      - "8000:8000"
-    environment:
-      - GITHUB_TOKEN=${GITHUB_TOKEN}
-    volumes:
-      - ./infra.yaml:/app/infra.yaml:ro
+### API 服务部署
+
+使用 MTP 内置的 API 服务：
+
+```python
+# api_server.py
+from mtp import APIAdapter
+
+adapter = APIAdapter()
+app = adapter.app(path="/mtp")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+```
+
+**生产部署**：
+```bash
+# 使用 Gunicorn + Uvicorn
+gunicorn api_server:app \
+  -w 4 \
+  -k uvicorn.workers.UvicornWorker \
+  --bind 0.0.0.0:8000
 ```
 
 ### 健康检查
 
 ```python
 from fastapi import FastAPI
-from mtp import APIAdapter, get_instance
+from mtp import APIAdapter
 
 adapter = APIAdapter()
 app = adapter.app(path="/mtp")
 
 @app.get("/health")
 def health_check():
-    """健康检查端点"""
-    inst = get_instance()
-    return {
-        "status": "healthy",
-        "instance_active": inst is not None,
-    }
+    return {"status": "healthy"}
 ```
+
+---
+
+## 安全最佳实践
+
+### 环境变量管理
+
+**永远不要在代码中硬编码敏感信息**：
+
+```python
+# ❌ 错误
+mtp add github --env GITHUB_TOKEN=ghp_xxxxx
+
+# ✅ 正确
+mtp add github --env GITHUB_TOKEN=${GITHUB_TOKEN}
+```
+
+**使用 .env 文件**：
+```bash
+# .env
+GITHUB_TOKEN=ghp_xxxxx
+OPENAI_API_KEY=sk-xxxxx
+```
+
+```python
+# 加载环境变量
+from dotenv import load_dotenv
+load_dotenv()
+```
+
+### 输入验证
+
+AI 生成的代码可能包含危险操作，建议：
+
+1. **限制代码执行权限**
+2. **使用沙箱环境**
+3. **监控和日志记录**
+
+### API 访问控制
+
+```python
+from fastapi import FastAPI, Header, HTTPException
+from mtp import APIAdapter
+
+adapter = APIAdapter()
+app = adapter.app(path="/mtp")
+
+@app.middleware("http")
+async def verify_token(request, call_next):
+    token = request.headers.get("Authorization")
+    if not token or not verify_api_token(token):
+        raise HTTPException(status_code=401)
+    return await call_next(request)
+```
+
+---
+
+## 故障排查
+
+### 常见问题
+
+#### 1. AI 无法找到工具
+
+**症状**：AI 说"我没有访问该工具的权限"
+
+**解决方案**：
+```bash
+# 检查工具是否注册
+mtp list
+
+# 重新生成文档
+mtp doc
+
+# 确认系统提示包含工具文档
+```
+
+#### 2. 工具调用失败
+
+**症状**：工具返回错误或超时
+
+**解决方案**：
+```python
+# 检查工具输出
+from mtp import Instance
+
+instance = Instance()
+output = instance.exec("result = your_code")
+
+if output.traceback:
+    print(f"Error: {output.traceback.exc_type}")
+    print(f"Message: {output.traceback.exc_value}")
+```
+
+#### 3. 环境变量未加载
+
+**症状**：MCP 服务器报告缺少 API 密钥
+
+**解决方案**：
+```bash
+# 检查环境变量
+echo $GITHUB_TOKEN
+
+# 重新加载
+export GITHUB_TOKEN=your_token
+mtp mcp --aggregate
+```
+
+#### 4. 性能问题
+
+**症状**：AI 响应缓慢
+
+**优化建议**：
+- **利用渐进发现**：避免一次性加载所有工具定义，让 AI 通过 `help()` 和 `dir()` 按需探索
+- **利用 Memory as Context**：将大数据存储在 Python 内存中，避免在上下文中反复传递
+- 使用更快的模型（如 gpt-3.5-turbo）
+- 减少系统提示长度
+- 使用流式输出提升用户体验
+- 考虑缓存常用结果
+
+### 调试技巧
+
+```python
+# 启用详细日志
+import logging
+logging.basicConfig(level=logging.DEBUG)
+
+# 查看工具文档
+from mtp import tool_doc
+print(tool_doc())
+
+# 测试工具调用
+from mtp import Instance
+instance = Instance()
+output = instance.exec("result = 'test'")
+print(output)
+```
+
+---
+
+## 总结
+
+MTP 的核心价值在于**简化 AI 与工具的集成**：
+
+1. **统一接口**：一个 `python_exec` 工具访问所有 infra
+2. **自动学习**：AI 通过工具文档自动学习使用方法
+3. **多框架支持**：Pydantic AI、LangChain、Claude Code 等
+4. **生产就绪**：完整的部署和安全方案
+
+**下一步**：
+- 查看 [CLI 指南](./CLI_GUIDE.md) 了解命令详情
+- 查看 [SDK 指南](./SDK_GUIDE.md) 了解 API 使用
+- 查看 [核心设计](./CORE_DESIGN.md) 了解架构原理
+
+**需要帮助？** 查看项目文档或提交 Issue。
