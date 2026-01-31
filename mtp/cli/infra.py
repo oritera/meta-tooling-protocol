@@ -1,12 +1,12 @@
 """
-Infra command - generate internal SDKs from OpenAPI or gRPC.
+Infra command - generate internal SDKs from OpenAPI specs.
 """
 
 from __future__ import annotations
 
-import json
-import os
+from collections.abc import Mapping
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import typer
+import yaml
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -33,11 +34,6 @@ from mtp.core.docgen import docs as generate_docs
 
 console = Console()
 infra_app = typer.Typer(help="Manage infra SDKs.")
-
-DEFAULT_FERN_ORG = "aide"
-DEFAULT_FERN_CLI_VERSION = "3.35.0"
-DEFAULT_FERN_PYTHON_SDK_VERSION = "4.46.6"
-DEFAULT_GENERATOR_GROUP = "python-sdk"
 
 
 def _fail(message: str) -> NoReturn:
@@ -68,8 +64,7 @@ def _sdk_root(infra_path: Path | None) -> Path:
 
 
 def _find_entry(registry: InfraManager, name: str) -> Optional[OpenApiInfra]:
-    entry = registry.get(name)
-    return entry if isinstance(entry, OpenApiInfra) else None
+    return registry.get_openapi(name)
 
 
 def _ensure_dir(path: Path) -> None:
@@ -97,7 +92,7 @@ def _copy_source_path(source: Path, target_root: Path) -> Path:
     return dest
 
 
-def _resolve_spec_path(api_type: str, source: str, sources_root: Path) -> Path:
+def _resolve_spec_path(api_type: Literal["openapi", "grpc"], source: str, sources_root: Path) -> Path:
     parsed = urlparse(source)
     scheme = parsed.scheme.lower()
     if scheme in {"http", "https"}:
@@ -132,58 +127,117 @@ def _infer_api_type(source: str) -> Literal["openapi", "grpc"]:
     return "grpc" if suffix == ".proto" else "openapi"
 
 
-def _write_fern_config(fern_root: Path, org: str, version: str) -> None:
-    config = {"organization": org, "version": version}
-    with open(fern_root / "fern.config.json", "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2)
+def _load_openapi_client_config(path: Path) -> dict[str, object]:
+    raw = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw) or {}
+    if not isinstance(data, Mapping):
+        _fail(f"Invalid openapi-python-client config: {path}")
+    if isinstance(data, dict):
+        return data.copy()
+    return dict(data)
 
 
-def _write_generators(
-    fern_root: Path,
-    api_type: str,
-    spec_path: Path,
-    sdk_root: Path,
-    group: str,
-    python_sdk_version: str,
+def _write_openapi_client_config(
+    config_path: Path,
+    *,
+    package_name: str,
+    project_name: str,
+    base_config: dict[str, object] | None,
 ) -> None:
-    spec_rel = os.path.relpath(spec_path, fern_root)
-    sdk_rel = os.path.relpath(sdk_root, fern_root)
-    spec_key = "openapi" if api_type == "openapi" else "proto"
-
-    content = "\n".join(
-        [
-            "# yaml-language-server: $schema=https://schema.buildwithfern.dev/generators-yml.json",
-            "api:",
-            "  specs:",
-            f"    - {spec_key}: {spec_rel}",
-            f"default-group: {group}",
-            "groups:",
-            f"  {group}:",
-            "    generators:",
-            "      - name: fern-python-sdk",
-            f"        version: {python_sdk_version}",
-            "        output:",
-            "          location: local-file-system",
-            f"          path: {sdk_rel}",
-            "",
-        ]
+    config = base_config.copy() if base_config else {}
+    config["project_name_override"] = project_name
+    config["package_name_override"] = package_name
+    config_path.write_text(
+        yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
     )
-    with open(fern_root / "generators.yml", "w", encoding="utf-8") as f:
-        f.write(content)
 
 
-def _run_fern_generate(project_root: Path, group: str) -> None:
-    fern_cmd = shutil.which("fern")
-    if fern_cmd is None:
-        _fail("SDK generator CLI not found. Install the generator CLI first.")
-    if fern_cmd.lower().endswith((".cmd", ".bat")):
-        cmd = ["cmd", "/c", fern_cmd, "generate", "--group", group]
-    else:
-        cmd = [fern_cmd, "generate", "--group", group]
-    result = subprocess.run(cmd, cwd=project_root, capture_output=True, text=True)
+def _find_openapi_spec_file(spec_root: Path) -> Path:
+    candidates = [
+        spec_root / "openapi.yaml",
+        spec_root / "openapi.yml",
+        spec_root / "openapi.json",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    patterns = ["*.yaml", "*.yml", "*.json"]
+    matches: list[Path] = []
+    for pattern in patterns:
+        matches.extend(spec_root.glob(pattern))
+    if len(matches) == 1:
+        return matches[0]
+    _fail(f"OpenAPI spec must be a file (found directory: {spec_root})")
+    return spec_root  # Unreachable.
+
+
+def _run_openapi_python_client(
+    *,
+    spec_path: Path,
+    output_path: Path,
+    config_path: Path,
+) -> None:
+    client_cmd = shutil.which("openapi-python-client")
+    if client_cmd is None:
+        _fail(
+            "openapi-python-client CLI not found. Install it with `pip install openapi-python-client`."
+        )
+    cmd = [
+        client_cmd,
+        "generate",
+        "--path",
+        str(spec_path),
+        "--output-path",
+        str(output_path),
+        "--config",
+        str(config_path),
+        "--overwrite",
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
         _fail(f"SDK generate failed: {message}")
+
+
+def _patch_openapi_auth_defaults(
+    *,
+    sdk_root: Path,
+    auth_header_name: str | None,
+    auth_prefix: str | None,
+) -> None:
+    if auth_header_name is None and auth_prefix is None:
+        return
+    client_path: Path | None = None
+    for candidate in sdk_root.rglob("client.py"):
+        if not candidate.is_file():
+            continue
+        text = candidate.read_text(encoding="utf-8", errors="ignore")
+        if "class AuthenticatedClient" in text:
+            client_path = candidate
+            break
+    if not client_path:
+        console.print("[yellow]Warn:[/yellow] AuthenticatedClient not found; auth override skipped.")
+        return
+
+    text = client_path.read_text(encoding="utf-8")
+    updated = text
+    if auth_prefix is not None:
+        updated = re.sub(
+            r'(?m)^\s*prefix:\s*str\s*=\s*".*?"\s*$',
+            f'    prefix: str = "{auth_prefix}"',
+            updated,
+            count=1,
+        )
+    if auth_header_name is not None:
+        updated = re.sub(
+            r'(?m)^\s*auth_header_name:\s*str\s*=\s*".*?"\s*$',
+            f'    auth_header_name: str = "{auth_header_name}"',
+            updated,
+            count=1,
+        )
+    if updated != text:
+        client_path.write_text(updated, encoding="utf-8")
 
 
 def _cleanup_paths(*paths: Path) -> None:
@@ -200,22 +254,22 @@ def _generate_sdk(
     name: str,
     api_type: Literal["openapi", "grpc"],
     source: str,
-    group: str,
-    org: str,
-    fern_version: str,
-    python_sdk_version: str,
+    client_config: Path | None,
+    auth_header_name: str | None,
+    auth_prefix: str | None,
     infra_path: Path | None,
 ) -> Path:
+    if api_type != "openapi":
+        _fail("gRPC SDK generation is not supported by openapi-python-client.")
     base_root = _infra_root(infra_path)
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
-    fern_project_root = cache_root / "fern" / name
-    fern_root = fern_project_root / "fern"
+    client_root = cache_root / "openapi" / name
     sdk_root = _sdk_root(infra_path) / name
 
-    _cleanup_paths(sources_root, fern_project_root, sdk_root)
+    _cleanup_paths(sources_root, client_root, sdk_root)
     _ensure_dir(sources_root)
-    _ensure_dir(fern_root)
+    _ensure_dir(client_root)
     _ensure_dir(sdk_root)
 
     console.print(f"[cyan]-> Source: {source}[/cyan]")
@@ -224,19 +278,29 @@ def _generate_sdk(
         source=source,
         sources_root=sources_root,
     )
+    if spec_path_resolved.is_dir():
+        spec_path_resolved = _find_openapi_spec_file(spec_path_resolved)
 
-    _write_fern_config(fern_root, org=org, version=fern_version)
-    _write_generators(
-        fern_root=fern_root,
-        api_type=api_type,
-        spec_path=spec_path_resolved,
-        sdk_root=sdk_root,
-        group=group,
-        python_sdk_version=python_sdk_version,
+    base_config = _load_openapi_client_config(client_config) if client_config else {}
+    config_path = client_root / "openapi-python-client.yml"
+    _write_openapi_client_config(
+        config_path,
+        package_name=name,
+        project_name=name,
+        base_config=base_config,
     )
 
-    console.print(f"[cyan]-> Running SDK generator (group={group})[/cyan]")
-    _run_fern_generate(fern_project_root, group=group)
+    console.print("[cyan]-> Running SDK generator (openapi-python-client)[/cyan]")
+    _run_openapi_python_client(
+        spec_path=spec_path_resolved,
+        output_path=sdk_root,
+        config_path=config_path,
+    )
+    _patch_openapi_auth_defaults(
+        sdk_root=sdk_root,
+        auth_header_name=auth_header_name,
+        auth_prefix=auth_prefix,
+    )
     return sdk_root
 
 
@@ -244,26 +308,29 @@ def _generate_sdk(
 def infra_add(
     name: str = typer.Argument(..., help="SDK name"),
     api_type: Optional[Literal["openapi", "grpc"]] = typer.Option(
-        None, "--type", help="openapi or grpc"
+        None, "--type", help="openapi or grpc (optional, inferred from source extension)"
     ),
     source: str = typer.Option(
         ...,
         "--source",
         help="Spec URL (http/https, file://..., or local path)",
     ),
-    group: str = typer.Option(DEFAULT_GENERATOR_GROUP, "--group", help="Generator group"),
-    org: str = typer.Option(DEFAULT_FERN_ORG, "--org", help="Generator organization"),
-    fern_version: str = typer.Option(DEFAULT_FERN_CLI_VERSION, "--generator-version"),
-    python_sdk_version: str = typer.Option(
-        DEFAULT_FERN_PYTHON_SDK_VERSION, "--python-sdk-version"
+    client_config: Optional[Path] = typer.Option(
+        None, "--client-config", help="Path to openapi-python-client config (YAML/JSON)"
+    ),
+    auth_header_name: Optional[str] = typer.Option(
+        None, "--auth-header", help="Override AuthenticatedClient header name (e.g. X-API-Key)"
+    ),
+    auth_prefix: Optional[str] = typer.Option(
+        None, "--auth-prefix", help="Override AuthenticatedClient prefix (e.g. empty for API keys)"
     ),
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
     force: bool = typer.Option(False, "--force", help="Overwrite existing SDK entry"),
 ) -> None:
     """
-    Add an SDK from OpenAPI or gRPC and generate it via the built-in generator.
+    Add an SDK from OpenAPI or gRPC and generate it via openapi-python-client.
     """
-    show_header("Infra SDK Generator", "Generate internal SDKs from OpenAPI/gRPC", console)
+    show_header("Infra SDK Generator", "Generate internal SDKs from OpenAPI (openapi-python-client)", console)
 
     registry = _load_infra(infra)
     existing = _find_entry(registry, name)
@@ -276,15 +343,27 @@ def infra_add(
         source=source,
         type=resolved_type,
         generator=registry.config.default_generator,
+        auth_header_name=auth_header_name,
+        auth_prefix=auth_prefix,
     )
+    if resolved_type == "grpc":
+        registry.upsert(entry)
+        _save_infra(registry, infra)
+        console.print(
+            Panel.fit(
+                f"[yellow]gRPC SDK generation is not supported yet.[/yellow]\n"
+                f"[green]Registered:[/green] {name}",
+                border_style="yellow",
+            )
+        )
+        return
     sdk_root = _generate_sdk(
         name=name,
         api_type=resolved_type,
         source=source,
-        group=group,
-        org=org,
-        fern_version=fern_version,
-        python_sdk_version=python_sdk_version,
+        client_config=client_config,
+        auth_header_name=auth_header_name,
+        auth_prefix=auth_prefix,
         infra_path=infra,
     )
     registry.upsert(entry)
@@ -338,12 +417,12 @@ def infra_remove(
     base_root = _infra_root(infra)
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
-    fern_root = cache_root / "fern" / name
+    client_root = cache_root / "openapi" / name
     sdk_root = _sdk_root(infra) / name
 
     _cleanup_paths(sdk_root)
     if not keep_sources:
-        _cleanup_paths(sources_root, fern_root)
+        _cleanup_paths(sources_root, client_root)
 
     registry.remove(name)
     _save_infra(registry, infra)
@@ -359,18 +438,20 @@ def infra_index(
     registry = _load_infra(infra)
     for entry in registry.sdks:
         generator = entry.generator or registry.config.default_generator
-        if generator not in {"openapi", "fern"}:
+        if generator not in {"openapi", "openapi-python-client"}:
             console.print(f"[yellow]skip[/yellow] {entry.name} (generator={generator})")
             continue
         api_type = entry.type or _infer_api_type(entry.source)
+        if api_type == "grpc":
+            console.print(f"[yellow]skip[/yellow] {entry.name} (grpc not supported)")
+            continue
         _generate_sdk(
             name=entry.name,
             api_type=api_type,
             source=entry.source,
-            group=DEFAULT_GENERATOR_GROUP,
-            org=DEFAULT_FERN_ORG,
-            fern_version=DEFAULT_FERN_CLI_VERSION,
-            python_sdk_version=DEFAULT_FERN_PYTHON_SDK_VERSION,
+            client_config=None,
+            auth_header_name=entry.auth_header_name,
+            auth_prefix=entry.auth_prefix,
             infra_path=infra,
         )
         console.print(f"[green]Regenerated SDK:[/green] {entry.name}")

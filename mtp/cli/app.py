@@ -34,7 +34,6 @@ from mtp.core.registry import (
     CmdTool,
     InfraManager,
     McpInfra,
-    OpenApiInfra,
     PythonInfra,
     load_infra,
     save_infra,
@@ -152,11 +151,11 @@ def _remove_sdk_output(name: str, infra_path: Path | None, keep_sources: bool) -
     base_root = _infra_root(infra_path)
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
-    fern_root = cache_root / "fern" / name
+    client_root = cache_root / "openapi" / name
     sdk_root = _sdk_root(infra_path) / name
     _cleanup_paths(sdk_root)
     if not keep_sources:
-        _cleanup_paths(sources_root, fern_root)
+        _cleanup_paths(sources_root, client_root)
 
 
 
@@ -418,7 +417,7 @@ def remove_infra(
     entry = registry.get(name)
     if entry is None:
         _fail(f"Infra entry not found: {name}")
-    if isinstance(entry, OpenApiInfra):
+    if getattr(entry, "type", None) in {"openapi", "grpc"}:
         _remove_sdk_output(name, infra, keep_sources)
     registry.remove(name)
     save_infra(registry, infra)
@@ -517,10 +516,9 @@ def _add_openapi(
     name: str,
     api_type: str | None,
     source: str,
-    group: str,
-    org: str,
-    generator_version: str,
-    python_sdk_version: str,
+    client_config: Path | None,
+    auth_header_name: str | None,
+    auth_prefix: str | None,
     infra_path: Path | None,
     force: bool,
 ) -> None:
@@ -528,10 +526,9 @@ def _add_openapi(
         name=name,
         api_type=api_type,
         source=source,
-        group=group,
-        org=org,
-        fern_version=generator_version,
-        python_sdk_version=python_sdk_version,
+        client_config=client_config,
+        auth_header_name=auth_header_name,
+        auth_prefix=auth_prefix,
         infra=infra_path,
         force=force,
     )
@@ -722,7 +719,7 @@ def _capture_cmd_help(
     env: dict[str, str],
 ) -> str | None:
     help_tokens = [cmd_name, *cmd_args, *base_args, "--help"]
-    exec_env = dict(os.environ)
+    exec_env = os.environ.copy()
     exec_env.update(env)
     try:
         if shell:
@@ -865,11 +862,18 @@ def add(
     openapi_source: str | None = typer.Option(None, "--openapi", help="OpenAPI/gRPC spec URL or path"),
     cmd_value: str | None = typer.Option(None, "--cmd", help="Command string or executable path"),
     # OpenAPI options
-    api_type: str | None = typer.Option(None, "--type", help="openapi or grpc"),
-    group: str = typer.Option(infra_cli.DEFAULT_GENERATOR_GROUP, "--group", help="Generator group"),
-    org: str = typer.Option(infra_cli.DEFAULT_FERN_ORG, "--org", help="Generator organization"),
-    generator_version: str = typer.Option(infra_cli.DEFAULT_FERN_CLI_VERSION, "--generator-version"),
-    python_sdk_version: str = typer.Option(infra_cli.DEFAULT_FERN_PYTHON_SDK_VERSION, "--python-sdk-version"),
+    api_type: str | None = typer.Option(
+        None, "--type", help="openapi or grpc (optional, inferred from source extension)"
+    ),
+    client_config: Path | None = typer.Option(
+        None, "--client-config", help="Path to openapi-python-client config (YAML/JSON)"
+    ),
+    auth_header_name: str | None = typer.Option(
+        None, "--auth-header", help="Override AuthenticatedClient header name (e.g. X-API-Key)"
+    ),
+    auth_prefix: str | None = typer.Option(
+        None, "--auth-prefix", help="Override AuthenticatedClient prefix (e.g. empty for API keys)"
+    ),
     # MCP options
     name: str | None = typer.Option(None, "--name", help="Local alias for the server/module"),
     server: str | None = typer.Option(None, "--server", help="Exact registry server name"),
@@ -904,10 +908,9 @@ def add(
             name=target,
             api_type=api_type,
             source=openapi_value,
-            group=group,
-            org=org,
-            generator_version=generator_version,
-            python_sdk_version=python_sdk_version,
+            client_config=client_config,
+            auth_header_name=auth_header_name,
+            auth_prefix=auth_prefix,
             infra_path=infra,
             force=force,
         )

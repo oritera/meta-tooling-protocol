@@ -99,9 +99,12 @@ mtp add github \
   --env GITHUB_TOKEN=your_token
 ```
 
-### 添加 OpenAPI/gRPC SDK
+### 添加 OpenAPI SDK
 
 ```bash
+# 使用 openapi-python-client 生成 SDK（需提前安装）
+# pip install openapi-python-client
+
 # 从 URL 添加 OpenAPI 规范
 mtp add myapi --openapi https://api.example.com/openapi.json
 
@@ -109,13 +112,13 @@ mtp add myapi --openapi https://api.example.com/openapi.json
 mtp add myapi --openapi ./spec.yaml
 
 # 指定类型
-mtp add myapi --openapi ./spec.yaml --type openapi
+mtp add myapi --openapi ./spec.yaml
 
-# 添加 gRPC 服务
+# 自定义 openapi-python-client 配置
+mtp add myapi --openapi ./spec.yaml --client-config ./openapi-python-client.yml
+
+# 添加 gRPC 服务（当前不支持 SDK 生成，仅注册信息）
 mtp add myservice --openapi ./service.proto --type grpc
-
-# 指定生成器
-mtp add myapi --openapi ./spec.yaml --generator fern
 ```
 
 ### 添加 Python 模块
@@ -156,8 +159,8 @@ mtp add mycmd --cmd "python" --env PYTHONPATH=/custom/path
 | `--openapi` | OpenAPI/gRPC 规范 URL 或路径 | SDK |
 | `--python` | Python 文件或包路径 | Python |
 | `--cmd` | 命令行工具的命令或可执行路径 | Cmd |
-| `--type` | 类型 (openapi/grpc) | SDK |
-| `--generator` | 生成器类型 | SDK |
+| `--type` | 类型 (openapi/grpc，默认根据文件后缀自动识别) | SDK |
+| `--client-config` | openapi-python-client 配置路径 | SDK |
 | `--transport` | 传输方式 (stdio/streamhttp) | MCP |
 | `--server` | MCP 服务器名称 | MCP |
 | `--version` | MCP 服务器版本 | MCP |
@@ -240,7 +243,7 @@ mtp install --skip-openapi --skip-mcp
 
 1. 读取 `infra.yaml` 配置
 2. 安装 `dependency` 中列出的 pip 包
-3. 生成 OpenAPI/gRPC SDK
+3. 生成 OpenAPI SDK
 4. 预取 MCP 服务器工具信息
 5. 加载 Python 模块
 
@@ -427,7 +430,7 @@ mtp mcp --aggregate --namespace myapi --toolset users --tool create
 ```yaml
 # 全局配置
 config:
-  default_generator: openapi    # 默认 SDK 生成器
+  default_generator: openapi    # 默认 SDK 生成器（openapi-python-client）
 
 # pip 依赖
 dependency:
@@ -444,7 +447,7 @@ infras:
 
   - name: grpc_service
     type: grpc
-    source: ./protos/service.proto
+    source: ./protos/service.proto  # gRPC 仅注册，当前不生成 SDK
 
   - name: github
     type: mcp
