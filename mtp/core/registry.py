@@ -5,7 +5,7 @@ Infra manager utilities (YAML-backed).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Annotated, Literal, Union
+from typing import Any, Annotated, Literal, Union, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import yaml
@@ -50,6 +50,8 @@ class OpenApiInfra(BaseInfraModel):
     name: str
     source: str
     generator: str | None = None
+    auth_header_name: str | None = None
+    auth_prefix: str | None = None
 
 
 class PythonInfra(BaseInfraModel):
@@ -173,25 +175,44 @@ class InfraManager(BaseInfraModel):
         """Remove infra item by name."""
         self.infras = [item for item in self.infras if item.name != name]
 
+    def get_openapi(self, name: str) -> OpenApiInfra | None:
+        """Get OpenAPI/gRPC SDK infra by name."""
+        entry = self.get(name)
+        if entry is None or entry.type not in {"openapi", "grpc"}:
+            return None
+        return cast(OpenApiInfra, entry)
+
     @property
     def sdks(self) -> list[OpenApiInfra]:
         """Get all OpenAPI/gRPC SDK infras."""
-        return [item for item in self.infras if isinstance(item, OpenApiInfra)]
+        return cast(
+            list[OpenApiInfra],
+            [item for item in self.infras if item.type in {"openapi", "grpc"}],
+        )
 
     @property
     def python(self) -> list[PythonInfra]:
         """Get all Python infras."""
-        return [item for item in self.infras if isinstance(item, PythonInfra)]
+        return cast(
+            list[PythonInfra],
+            [item for item in self.infras if item.type == "python"],
+        )
 
     @property
     def mcps(self) -> list[McpInfra]:
         """Get all MCP infras."""
-        return [item for item in self.infras if isinstance(item, McpInfra)]
+        return cast(
+            list[McpInfra],
+            [item for item in self.infras if item.type == "mcp"],
+        )
 
     @property
     def cmd(self) -> list[CmdInfra]:
         """Get all command-line tool infras."""
-        return [item for item in self.infras if isinstance(item, CmdInfra)]
+        return cast(
+            list[CmdInfra],
+            [item for item in self.infras if item.type == "cmd"],
+        )
 
     def cmd_entries(self) -> list[CmdToolEntry]:
         """Get all command-line tool entries."""

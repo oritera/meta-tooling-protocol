@@ -139,7 +139,6 @@ class _InfraProxy:
         if name.startswith("_"):
             raise AttributeError(name)
 
-        from types import ModuleType
         import importlib
         import os
         import sys
@@ -178,7 +177,7 @@ class _InfraProxy:
             ns_model = doc_registry.get_namespace(ns_name)
             if ns_model:
                 return _NamespaceProxy(ns_model)
-            if isinstance(module, ModuleType):
+            if module is not None:
                 return module
 
         # Check MCP tools
@@ -190,6 +189,11 @@ class _InfraProxy:
         for entry in infra_manager.sdks:
             if entry.name == name:
                 sdk_root = (infra_file.parent / "sdks") if infra_file else (MTP_ROOT / "sdks")
+                sdk_project_root = sdk_root / entry.name
+                if sdk_project_root.exists():
+                    sdk_project_path = str(sdk_project_root)
+                    if sdk_project_path not in sys.path:
+                        sys.path.insert(0, sdk_project_path)
                 sdk_path = str(sdk_root)
                 if sdk_path not in sys.path:
                     sys.path.insert(0, sdk_path)
