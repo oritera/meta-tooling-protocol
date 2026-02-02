@@ -50,7 +50,7 @@ def store_path(path: Path, *, base: Path | None = None) -> str:
         return str(path)
 
 
-def import_module(path: Path, module_name: str) -> None:
+def import_module(path: Path, module_name: str, *, namespace_name: str | None = None) -> None:
     if not path.exists():
         raise RuntimeError(f"Python file not found: {path}")
     if path.is_dir():
@@ -67,6 +67,8 @@ def import_module(path: Path, module_name: str) -> None:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to import Python file: {path}")
     module = importlib_util.module_from_spec(spec)
+    if namespace_name and not hasattr(module, "__namespace__"):
+        module.__namespace__ = namespace_name
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
@@ -94,7 +96,7 @@ def load_tools(infra: InfraManager | None = None) -> list[str]:
             loaded.append(module_name)
             continue
         try:
-            import_module(path, module_name)
+            import_module(path, module_name, namespace_name=entry.name)
         except Exception:
             continue
         loaded.append(module_name)

@@ -111,6 +111,88 @@ class InfraImportTests(TestCase):
 
                 self.assertEqual(mytools.math.add(a=1, b=2), 3)
 
+    def test_python_import_toolset_auto(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            infra_path = tmp_path / "infra.yaml"
+            tool_path = tmp_path / "autotools.py"
+            tool_path.write_text(
+                "\n".join(
+                    [
+                        "from mtp.core.docgen import tool",
+                        "",
+                        "class MathTools:",
+                        "    @tool",
+                        "    def add(self, a: int, b: int) -> int:",
+                        "        \"\"\"Add numbers.\"\"\"",
+                        "        return a + b",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            registry = InfraManager(
+                infras=[
+                    PythonInfra(
+                        type="python",
+                        name="autotools",
+                        path=str(tool_path),
+                        module="mtp_dynamic.autotools_test",
+                    )
+                ]
+            )
+            save_infra(registry, infra_path)
+
+            with _infra_env(infra_path):
+                _clear_mtp_attr("autotools")
+                sys.modules.pop("mtp_dynamic.autotools_test", None)
+                from mtp import autotools
+
+                self.assertEqual(autotools.MathTools.add(a=1, b=2), 3)
+
+    def test_python_import_tool_function(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            infra_path = tmp_path / "infra.yaml"
+            tool_path = tmp_path / "functools.py"
+            tool_path.write_text(
+                "\n".join(
+                    [
+                        "from mtp.core.docgen import tool",
+                        "",
+                        "@tool",
+                        "def echo(value: str) -> str:",
+                        "    \"\"\"Echo a string.\"\"\"",
+                        "    return value",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            registry = InfraManager(
+                infras=[
+                    PythonInfra(
+                        type="python",
+                        name="functools",
+                        path=str(tool_path),
+                        module="mtp_dynamic.functools_test",
+                    )
+                ]
+            )
+            save_infra(registry, infra_path)
+
+            with _infra_env(infra_path):
+                _clear_mtp_attr("functools")
+                sys.modules.pop("mtp_dynamic.functools_test", None)
+                from mtp import functools
+
+                self.assertEqual(functools.echo(value="ok"), "ok")
+                content = help_doc(namespace="functools", infra=registry)
+                self.assertIn("echo", content)
+                self.assertIn("Echo a string.", content)
+
     def test_python_tool_docstring_and_signature(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

@@ -11,6 +11,7 @@ import sys
 import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import url2pathname
 from typing import Any, NoReturn
 
 import typer
@@ -29,16 +30,27 @@ from mtp.core.mcp_registry import (
     fetch_server,
     fetch_servers,
 )
+from mtp.core.mtp_registry import (
+    add_registry,
+    copy_registry_namespace,
+    ensure_registry_checkout,
+    find_registry_entry,
+    load_registries,
+    local_infra_dir,
+    normalize_entry_paths,
+    read_mtp_yaml,
+    write_mtp_yaml,
+)
 from mtp.core.registry import (
     CmdInfra,
     CmdTool,
     InfraManager,
     McpInfra,
+    OpenApiInfra,
     PythonInfra,
     load_infra,
     save_infra,
     MTP_ROOT,
-    REGISTRY_PATH_DEFAULT,
 )
 from mtp.core.python_tools import (
     import_module,
@@ -57,8 +69,10 @@ console = Console()
 err_console = Console(stderr=True)
 app = typer.Typer(name="mtp", help="MTP CLI", add_completion=False)
 doc_app = typer.Typer(help="Generate docs", invoke_without_command=True)
+registry_app = typer.Typer(help="Manage MTP registries")
 
 app.add_typer(doc_app, name="doc")
+app.add_typer(registry_app, name="registry")
 
 
 def _fail(message: str) -> NoReturn:
@@ -337,8 +351,223 @@ def _list_infra_lines(registry: InfraManager) -> list[str]:
     return lines
 
 
+def _resolve_infra_path(infra_arg: Path | None, infra_option: Path | None) -> Path | None:
+    if infra_arg and infra_option and infra_arg != infra_option:
+        _fail(f"Conflicting infra paths: {infra_arg} vs {infra_option}")
+    return infra_arg or infra_option
+
+
+def _local_source_path(source: str) -> Path | None:
+    parsed = urlparse(source)
+    scheme = parsed.scheme.lower()
+    if scheme in {"http", "https"}:
+        return None
+    if scheme == "file":
+        local_raw = parsed.path
+        if parsed.netloc == ".":
+            local_raw = local_raw.lstrip("/")
+        elif len(local_raw) >= 3 and local_raw[2] == ":":
+            local_raw = local_raw.lstrip("/")
+        local_path = Path(url2pathname(local_raw))
+    elif scheme:
+        return None
+    else:
+        local_path = Path(source)
+    if not local_path.is_absolute():
+        local_path = Path.cwd() / local_path
+    if not local_path.exists():
+        return None
+    return local_path.resolve()
+
+
+def _stage_python_infra(entry: PythonInfra, source_path: Path) -> None:
+    dest_dir = local_infra_dir(entry.name)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    resolved = resolve_path(source_path.expanduser())
+    dest_path = dest_dir / resolved.name
+    if dest_path.exists():
+        if dest_path.is_dir():
+            shutil.rmtree(dest_path)
+        else:
+            dest_path.unlink()
+    if resolved.is_dir():
+        shutil.copytree(resolved, dest_path)
+    else:
+        shutil.copy2(resolved, dest_path)
+    local_entry = entry.model_copy(update={"path": f"./{dest_path.name}"})
+    write_mtp_yaml(dest_dir / "mtp.yaml", local_entry)
+
+
+def _stage_openapi_infra(entry: OpenApiInfra) -> None:
+    dest_dir = local_infra_dir(entry.name)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    local_source = entry.source
+    source_path = _local_source_path(entry.source)
+    if source_path:
+        dest_path = dest_dir / source_path.name
+        if dest_path.exists():
+            if dest_path.is_dir():
+                shutil.rmtree(dest_path)
+            else:
+                dest_path.unlink()
+        if source_path.is_dir():
+            shutil.copytree(source_path, dest_path)
+        else:
+            shutil.copy2(source_path, dest_path)
+        local_source = f"./{dest_path.name}"
+    local_entry = entry.model_copy(update={"source": local_source})
+    write_mtp_yaml(dest_dir / "mtp.yaml", local_entry)
+
+
+def _stage_cmd_infra(entry: CmdInfra) -> None:
+    dest_dir = local_infra_dir(entry.name)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    write_mtp_yaml(dest_dir / "mtp.yaml", entry)
+
+
+def _install_from_registry(registry: InfraManager, infra_path: Path | None) -> int:
+    config = load_registries()
+    if not config.registries:
+        return 0
+    updates = 0
+    for entry in list(registry.infras):
+        if entry.type not in {"openapi", "grpc", "python", "cmd"}:
+            continue
+        match = find_registry_entry(entry.name, config.registries, update=True)
+        if not match:
+            continue
+        _, mtp_path = match
+        registry_entry = read_mtp_yaml(mtp_path)
+        if registry_entry.type not in {"openapi", "grpc", "python", "cmd"}:
+            continue
+        src_dir = mtp_path.parent
+        dest_dir = local_infra_dir(entry.name)
+        copy_registry_namespace(src_dir, dest_dir)
+        local_entry = normalize_entry_paths(registry_entry, dest_dir)
+        if local_entry.name != entry.name:
+            local_entry = local_entry.model_copy(update={"name": entry.name})
+        registry.upsert(local_entry)
+        updates += 1
+    if updates:
+        save_infra(registry, infra_path)
+    return updates
+
+
+def _add_from_registry(target: str, infra_path: Path | None, force: bool) -> bool:
+    config = load_registries()
+    if not config.registries:
+        return False
+    registry = load_infra(infra_path)
+    existing = registry.get(target)
+    if existing and not force:
+        _fail(f"Infra entry already exists: {target} (use --force to overwrite)")
+
+    match = find_registry_entry(target, config.registries, update=True)
+    if not match:
+        return False
+    _, mtp_path = match
+    registry_entry = read_mtp_yaml(mtp_path)
+    if registry_entry.type not in {"openapi", "grpc", "python", "cmd"}:
+        return False
+
+    src_dir = mtp_path.parent
+    dest_dir = local_infra_dir(target)
+    copy_registry_namespace(src_dir, dest_dir)
+    local_entry = normalize_entry_paths(registry_entry, dest_dir)
+    if local_entry.name != target:
+        local_entry = local_entry.model_copy(update={"name": target})
+    registry.upsert(local_entry)
+    save_infra(registry, infra_path)
+    console.print(f"[green]Installed from registry:[/green] {target}")
+    return True
+
+
+@registry_app.command("add")
+def registry_add(
+    repo: str = typer.Argument(..., help="Registry git repo URL"),
+    name: str | None = typer.Option(None, "--name", help="Registry name (defaults to repo name)"),
+) -> None:
+    show_header("MTP Registry", "Add registry", console)
+    try:
+        entry = add_registry(repo, name=name)
+    except Exception as exc:
+        _fail(f"Registry add failed: {exc}")
+    console.print(f"[green]Registry added:[/green] {entry.name}")
+    console.print(f"[green]URL:[/green] {entry.url}")
+    console.print(f"[green]Path:[/green] {entry.path}")
+
+
+@registry_app.command("list")
+def registry_list() -> None:
+    show_header("MTP Registry", "List registries", console)
+    config = load_registries()
+    if not config.registries:
+        console.print("[yellow]No registries configured.[/yellow]")
+        return
+    for entry in config.registries:
+        console.print(f"{entry.name} - {entry.url}")
+
+
+@app.command()
+def push(
+    namespace: str = typer.Argument(..., help="Infra namespace to push"),
+    registry_name: str | None = typer.Option(None, "--registry", help="Registry name"),
+    message: str | None = typer.Option(None, "--message", help="Git commit message"),
+    update: bool = typer.Option(True, "--update/--no-update", help="Pull registry before push"),
+) -> None:
+    show_header("MTP Push", "Push infra to registry", console)
+    config = load_registries()
+    if not config.registries:
+        _fail("No registries configured. Run `mtp registry add <repo>` first.")
+    registry_entry = None
+    if registry_name:
+        registry_entry = next((item for item in config.registries if item.name == registry_name), None)
+        if registry_entry is None:
+            _fail(f"Registry not found: {registry_name}")
+    else:
+        registry_entry = config.registries[0]
+
+    try:
+        ensure_registry_checkout(registry_entry, update=update)
+    except Exception as exc:
+        _fail(f"Registry update failed: {exc}")
+
+    src_dir = local_infra_dir(namespace)
+    if not src_dir.exists():
+        _fail(f"Local infra not found: {src_dir}")
+    if not (src_dir / "mtp.yaml").exists():
+        _fail(f"Missing mtp.yaml in: {src_dir}")
+
+    repo_root = Path(registry_entry.path)
+    dest_dir = repo_root / "infra" / namespace
+    copy_registry_namespace(src_dir, dest_dir)
+
+    try:
+        subprocess.run(
+            ["git", "add", str(dest_dir.relative_to(repo_root))],
+            cwd=repo_root,
+            check=True,
+        )
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        if not status:
+            console.print("[yellow]No changes to push.[/yellow]")
+            return
+        commit_msg = message or f"update {namespace}"
+        subprocess.run(["git", "commit", "-m", commit_msg], cwd=repo_root, check=True)
+        subprocess.run(["git", "push"], cwd=repo_root, check=True)
+    except Exception as exc:
+        _fail(f"Git push failed: {exc}")
+
+    console.print(f"[green]Pushed infra:[/green] {namespace}")
 @app.command()
 def install(
+    infra_arg: Path | None = typer.Argument(None, help="Path to infra.yaml"),
     infra: Path | None = typer.Option(None, "--infra", help="Path to infra.yaml"),
     skip_openapi: bool = typer.Option(False, "--skip-openapi", help="Skip OpenAPI SDK generation"),
     skip_mcp: bool = typer.Option(False, "--skip-mcp", help="Skip MCP prefetch"),
@@ -347,9 +576,15 @@ def install(
     """
     Initialize infra from infra.yaml.
     """
+    infra_path = _resolve_infra_path(infra_arg, infra)
     show_header("MTP Install", "Initialize infra (OpenAPI, MCP, deps)", console)
-    registry = load_infra(infra)
+    registry = load_infra(infra_path)
     did_work = False
+
+    registry_updates = _install_from_registry(registry, infra_path)
+    if registry_updates:
+        console.print(f"[green]Registry entries installed:[/green] {registry_updates}")
+        did_work = True
 
     if registry.dependency and not skip_deps:
         venv_root_path = venv_root(True)
@@ -364,7 +599,7 @@ def install(
 
     if registry.sdks and not skip_openapi:
         try:
-            infra_cli.infra_index(infra=infra)
+            infra_cli.infra_index(infra=infra_path)
         except Exception as exc:
             _fail(f"Infra OpenAPI init failed: {exc}")
         did_work = True
@@ -521,7 +756,7 @@ def _add_openapi(
     auth_prefix: str | None,
     infra_path: Path | None,
     force: bool,
-) -> None:
+) -> OpenApiInfra:
     infra_cli.infra_add(
         name=name,
         api_type=api_type,
@@ -532,6 +767,11 @@ def _add_openapi(
         infra=infra_path,
         force=force,
     )
+    registry = load_infra(infra_path)
+    entry = registry.get_openapi(name)
+    if entry is None:
+        _fail(f"OpenAPI infra not found after add: {name}")
+    return entry
 
 
 def _add_mcp(
@@ -682,7 +922,7 @@ def _add_python(
     module: str | None,
     infra_path: Path | None,
     force: bool,
-) -> None:
+) -> tuple[PythonInfra, Path]:
     show_header("Python Add", "Register Python tools", console)
     registry = load_infra(infra_path)
 
@@ -707,6 +947,7 @@ def _add_python(
 
     console.print(f"[green]Registered Python module:[/green] {alias}")
     console.print(f"[green]Path:[/green] {stored_path}")
+    return entry, resolved
 
 
 def _capture_cmd_help(
@@ -764,7 +1005,7 @@ def _add_cmd(
     description: str | None,
     infra_path: Path | None,
     force: bool,
-) -> None:
+) -> CmdInfra:
     show_header("Cmd Add", "Register command tools", console)
     registry = load_infra(infra_path)
 
@@ -853,6 +1094,7 @@ def _add_cmd(
     console.print(f"[green]Command:[/green] {cmd_value} {' '.join(entry.args)}")
     if stored_path:
         console.print(f"[green]Command stored:[/green] {stored_path}")
+    return entry
 
 
 @app.command()
@@ -904,7 +1146,7 @@ def add(
     if openapi_value is not None:
         if not openapi_value:
             _fail("OpenAPI source is required.")
-        _add_openapi(
+        entry = _add_openapi(
             name=target,
             api_type=api_type,
             source=openapi_value,
@@ -914,20 +1156,22 @@ def add(
             infra_path=infra,
             force=force,
         )
+        _stage_openapi_infra(entry)
         return
     if python_path:
-        _add_python(
+        entry, resolved = _add_python(
             path=Path(python_path),
             name=name or target,
             module=module,
             infra_path=infra,
             force=force,
         )
+        _stage_python_infra(entry, resolved)
         return
     if cmd_value is not None:
         if not cmd_value:
             _fail("Command is required.")
-        _add_cmd(
+        entry = _add_cmd(
             target=target,
             name=name,
             command=cmd_value,
@@ -939,6 +1183,9 @@ def add(
             infra_path=infra,
             force=force,
         )
+        _stage_cmd_infra(entry)
+        return
+    if _add_from_registry(target, infra, force):
         return
     _add_mcp(
         query=target,

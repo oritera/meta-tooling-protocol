@@ -18,6 +18,7 @@ from ..registry import (
     load_infra,
     save_infra,
     REGISTRY_PATH_DEFAULT,
+    resolve_infra_path,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "load_infra",
     "save_infra",
     "REGISTRY_PATH_DEFAULT",
+    "resolve_infra_path",
 ]

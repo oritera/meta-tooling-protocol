@@ -192,7 +192,10 @@ class NamespaceModel(BaseModel):
         if self.tools:
             sections.append(_md_section(2, "tool"))
             for t in self.tools.values():
-                sections.append(_md_section(3, t.name, t.docmodel.description))
+                content = [t.docmodel.description]
+                if t.docmodel.signature:
+                    content.extend(["", _md_code(t.docmodel.signature)])
+                sections.append(_md_section(3, t.name, *content))
 
         return "\n\n".join(sections)
 
@@ -454,6 +457,54 @@ def tool(name: str | None = None, desc: str | None = None):
     from functools import wraps
     from typing import cast
 
+    class _ToolDescriptor:
+        def __init__(self, func: Callable[..., Any]) -> None:
+            self._func = func
+            self.__name__ = func.__name__
+            self.__qualname__ = func.__qualname__
+            self.__doc__ = func.__doc__
+            self.__tool_name__ = getattr(func, "__tool_name__", func.__name__)
+            self.__is_tool__ = getattr(func, "__is_tool__", True)
+            self.__docmodel__ = getattr(func, "__docmodel__", None)
+            self.man = getattr(func, "man", None)
+
+        def __call__(self, *a, **k):
+            return self._func(*a, **k)
+
+        def __get__(self, instance, owner):
+            return self._func.__get__(instance, owner)
+
+        def __set_name__(self, owner, name: str) -> None:
+            if "<locals>" in self.__qualname__:
+                return
+            import sys as _sys
+
+            module = _sys.modules[owner.__module__]
+            namespace_name = getattr(module, "__namespace__", None)
+            if not namespace_name:
+                namespace_name = module.__name__
+                module.__namespace__ = namespace_name
+                registry.register_namespace(namespace_name, module)
+                module.man = lambda: registry.get_namespace(namespace_name).man()
+
+            toolset_name = getattr(owner, "__toolset_name__", None) or owner.__name__
+            owner.__toolset_name__ = toolset_name
+            if not getattr(owner, "__namespace__", None):
+                owner.__namespace__ = namespace_name
+            tools = getattr(owner, "__tools__", None)
+            if tools is None:
+                tools = []
+                owner.__tools__ = tools
+            if name not in tools:
+                tools.append(name)
+            if not getattr(owner, "__docmodel__", None):
+                owner.__docmodel__ = DocModel.from_docstring(owner.__doc__ or "", toolset_name)
+
+            registry.register_toolset(namespace_name, toolset_name, owner)
+            tool_name = getattr(self._func, "__tool_name__", name)
+            registry.register_tool(namespace_name, toolset_name, tool_name, self._func)
+            owner.man = classmethod(lambda c: registry.get_toolset(namespace_name, toolset_name).man())
+
     def wrap(func: Callable[..., Any]):
         tool_name = name or func.__name__
         doc_model = DocModel(description=desc) if desc else DocModel.from_function(func)
@@ -473,7 +524,8 @@ def tool(name: str | None = None, desc: str | None = None):
         wrapped.__doc__ = doc_model.man(tool_name)
         wrapped.man = lambda: doc_model.man(tool_name)
 
-        if "." not in func.__qualname__:
+        qualname = func.__qualname__
+        if "." not in qualname or "<locals>" in qualname:
             import sys as _sys
 
             module = _sys.modules[func.__module__]
@@ -485,8 +537,8 @@ def tool(name: str | None = None, desc: str | None = None):
                 module.man = lambda: registry.get_namespace(namespace_name).man()
             namespace_name = cast(str, namespace_name)
             registry.register_namespace_tool(namespace_name, tool_name, wrapped)
-
-        return wrapped
+            return wrapped
+        return _ToolDescriptor(wrapped)
 
     if callable(name) and desc is None and not isinstance(name, str):
         func = name
