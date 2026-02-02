@@ -23,6 +23,7 @@ __all__ = [
     "InfraManager",
     "MTP_ROOT",
     "REGISTRY_PATH_DEFAULT",
+    "resolve_infra_path",
     "load_infra",
     "save_infra",
 ]
@@ -31,6 +32,15 @@ __all__ = [
 # Module-level constants for paths
 MTP_ROOT = Path.home() / ".mtp"
 REGISTRY_PATH_DEFAULT = MTP_ROOT / "infra.yaml"
+
+
+def resolve_infra_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    local = Path.cwd() / "infra.yaml"
+    if local.exists():
+        return local
+    return REGISTRY_PATH_DEFAULT
 
 
 class BaseInfraModel(BaseModel):
@@ -227,12 +237,12 @@ def load_infra(path: Path | None = None) -> InfraManager:
     """Load infra manager from YAML file.
 
     Args:
-        path: Path to infra.yaml file. Defaults to ~/.mtp/infra.yaml
+        path: Path to infra.yaml file. Defaults to ./infra.yaml if present, else ~/.mtp/infra.yaml
 
     Returns:
         InfraManager instance
     """
-    path = path or REGISTRY_PATH_DEFAULT
+    path = resolve_infra_path(path)
     if not path.exists():
         return InfraManager()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -244,9 +254,9 @@ def save_infra(manager: InfraManager, path: Path | None = None) -> None:
 
     Args:
         manager: InfraManager instance to save
-        path: Path to infra.yaml file. Defaults to ~/.mtp/infra.yaml
+        path: Path to infra.yaml file. Defaults to ./infra.yaml if present, else ~/.mtp/infra.yaml
     """
-    path = path or REGISTRY_PATH_DEFAULT
+    path = resolve_infra_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = manager.model_dump(exclude_none=True, exclude_defaults=True)
     path.write_text(

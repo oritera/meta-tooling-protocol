@@ -46,12 +46,12 @@ from mtp.infra import github
 result = github.list_repos(owner="anthropics")
 ```
 
-OpenAPI SDK (infra type: openapi/grpc):
+OpenAPI SDK (infra type: openapi):
 ```python
 from mtp.infra import myapi
 
-client = myapi.client.MyapiClient()
-result = client.users.get_user(id=1)
+# Use help() / dir() to explore generated SDK modules and functions.
+help(myapi)
 ```
 
 Python tools (infra type: python):
@@ -130,6 +130,7 @@ from .registry import (
     MTP_ROOT,
     REGISTRY_PATH_DEFAULT,
     BaseInfraModel,
+    resolve_infra_path,
     load_infra,
     save_infra,
 )
@@ -198,6 +199,7 @@ __all__ = [
     "BaseInfraModel",
     "MTP_ROOT",
     "REGISTRY_PATH_DEFAULT",
+    "resolve_infra_path",
     "load_infra",
     "save_infra",
     "DocModel",

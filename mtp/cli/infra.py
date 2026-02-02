@@ -27,7 +27,7 @@ from mtp.core.registry import (
     load_infra,
     save_infra,
     MTP_ROOT,
-    REGISTRY_PATH_DEFAULT,
+    resolve_infra_path,
 )
 from mtp.core.docgen import docs as generate_docs
 
@@ -42,7 +42,7 @@ def _fail(message: str) -> NoReturn:
 
 
 def _registry_path(path: Path | None = None) -> Path:
-    return path or REGISTRY_PATH_DEFAULT
+    return resolve_infra_path(path)
 
 
 def _load_infra(path: Path | None = None) -> InfraManager:
