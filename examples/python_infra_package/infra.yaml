@@ -1,0 +1,7 @@
+# Example infra definition for a multi-file python package.
+
+infras:
+  - type: python
+    name: mytools_example
+    path: ./mytools
+    module: mtp_dynamic.mytools_example

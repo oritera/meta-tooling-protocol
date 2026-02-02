@@ -1,11 +1,13 @@
 import os
 import sys
 import tempfile
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
+from mtp.core.docgen import help_doc
 from mtp.core.registry import (
     CmdInfra,
     CmdTool,
@@ -108,6 +110,61 @@ class InfraImportTests(TestCase):
                 from mtp import mytools
 
                 self.assertEqual(mytools.math.add(a=1, b=2), 3)
+
+    def test_python_tool_docstring_and_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            infra_path = tmp_path / "infra.yaml"
+            tool_path = tmp_path / "mytools.py"
+            namespace_name = f"docstring_tools_{uuid.uuid4().hex}"
+            module_name = f"mtp_dynamic.{namespace_name}"
+            tool_path.write_text(
+                "\n".join(
+                    [
+                        "from mtp.core.docgen import namespace, toolset, tool",
+                        "",
+                        f"namespace(\"{namespace_name}\")",
+                        "",
+                        "@toolset(\"math\")",
+                        "class MathTools:",
+                        "    @tool",
+                        "    def add(self, a: int, b: int) -> int:",
+                        "        \"\"\"Add numbers.",
+                        "",
+                        "        Args:",
+                        "            a: first value",
+                        "            b: second value",
+                        "        \"\"\"",
+                        "        return a + b",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            registry = InfraManager(
+                infras=[
+                    PythonInfra(
+                        type="python",
+                        name=namespace_name,
+                        path=str(tool_path),
+                        module=module_name,
+                    )
+                ]
+            )
+            save_infra(registry, infra_path)
+
+            with _infra_env(infra_path):
+                sys.modules.pop(module_name, None)
+                content = help_doc(
+                    namespace=namespace_name,
+                    toolset="math",
+                    tool="add",
+                    infra=registry,
+                )
+                self.assertIn("Add numbers.", content)
+                self.assertIn("def add(self, a: int, b: int) -> int", content)
+                self.assertNotIn("0x", content)
 
     def test_sdk_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

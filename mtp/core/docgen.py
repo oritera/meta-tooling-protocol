@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import importlib
 import inspect
 import json
-import pkgutil
+import re
 import sys
+from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
+import httpx
+import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from .registry import InfraManager, OpenApiInfra, load_infra
@@ -270,7 +274,7 @@ def _all_namespaces(infra: InfraManager | None = None) -> list[str]:
     infra = infra or load_infra()
     _load_infra(infra)
     manual_namespaces = registry.list_namespaces()
-    infra_namespaces = fern_list_namespaces(infra)
+    infra_namespaces = openapi_list_namespaces(infra)
     mcp_namespaces = mcp_list_namespaces(infra)
     return sorted(set(manual_namespaces + infra_namespaces + mcp_namespaces))
 
@@ -315,9 +319,9 @@ def help_doc(
         return manual_docs(namespace, toolset, tool)
     if _is_mcp_namespace(namespace, infra):
         return mcp_docs(namespace, toolset, tool, infra=infra)
-    if namespace not in fern_list_namespaces(infra):
+    if namespace not in openapi_list_namespaces(infra):
         return f"Unknown namespace: {namespace}"
-    return fern_docs(namespace, toolset, tool, infra=infra)
+    return openapi_docs(namespace, toolset, tool, infra=infra)
 
 
 def gendoc(infra: InfraManager | None = None) -> str:
@@ -484,6 +488,11 @@ def tool(name: str | None = None, desc: str | None = None):
 
         return wrapped
 
+    if callable(name) and desc is None and not isinstance(name, str):
+        func = name
+        name = None
+        return wrap(func)
+
     return wrap
 
 
@@ -639,20 +648,7 @@ def combined_docs(infra: InfraManager | None = None, tool: str | None = None) ->
         desc = f"source: {entry.source}"
         tools: list[InfraToolDoc] = []
         try:
-            pkg = importlib.import_module(entry.name)
-            for toolset_name, cls in _iter_toolsets(pkg):
-                for method_name, method in inspect.getmembers(cls, inspect.isfunction):
-                    if method_name.startswith("_"):
-                        continue
-                    docmodel = _parse_fern_method_doc(method)
-                    tools.append(
-                        InfraToolDoc(
-                            name=method_name,
-                            toolset=toolset_name,
-                            description=docmodel.description,
-                            signature=docmodel.signature,
-                        )
-                    )
+            tools = _openapi_tool_docs(entry)
         except Exception:
             tools = []
         if tool is not None:
@@ -866,85 +862,219 @@ def _first_line(doc: str | None) -> str:
     return doc.strip().splitlines()[0]
 
 
-def _safe_signature(func: Any) -> str:
-    return str(inspect.signature(func))
+_OPENAPI_HTTP_METHODS = ("get", "post", "put", "delete", "patch", "options", "head", "trace")
+_OPENAPI_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 
 
-def _find_entry_client(pkg: Any) -> Any | None:
-    client_mod = importlib.import_module(f"{pkg.__name__}.client")
-    for _, cls in inspect.getmembers(client_mod, inspect.isclass):
-        if cls.__module__ != client_mod.__name__:
+def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
+    text = raw.strip()
+    if suffix and suffix.lower() == ".json":
+        data = json.loads(text) if text else {}
+    elif text.startswith("{") or text.startswith("["):
+        data = json.loads(text)
+    else:
+        data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        raise ValueError("OpenAPI spec must be a JSON/YAML object")
+    return data
+
+
+def _find_openapi_spec_file(spec_root: Path) -> Path:
+    candidates = [
+        spec_root / "openapi.yaml",
+        spec_root / "openapi.yml",
+        spec_root / "openapi.json",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    matches: list[Path] = []
+    for pattern in ("*.yaml", "*.yml", "*.json"):
+        matches.extend(spec_root.glob(pattern))
+    if len(matches) == 1:
+        return matches[0]
+    raise ValueError(f"OpenAPI spec must be a file (found directory: {spec_root})")
+
+
+def _load_openapi_spec(source: str) -> dict[str, Any]:
+    if source in _OPENAPI_SPEC_CACHE:
+        return _OPENAPI_SPEC_CACHE[source]
+    parsed = urlparse(source)
+    scheme = parsed.scheme.lower()
+    if scheme in {"http", "https"}:
+        response = httpx.get(source, timeout=60)
+        response.raise_for_status()
+        suffix = Path(parsed.path).suffix.lower()
+        spec = _parse_openapi_text(response.text, suffix=suffix)
+    elif scheme == "file":
+        if parsed.netloc not in {"", "."}:
+            raise ValueError("file URL must be local (file://...)")
+        local_raw = parsed.path
+        if parsed.netloc == ".":
+            local_raw = local_raw.lstrip("/")
+        elif len(local_raw) >= 3 and local_raw[2] == ":":
+            local_raw = local_raw.lstrip("/")
+        local_path = Path(url2pathname(local_raw))
+        spec_path = _find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
+        spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
+    elif not scheme:
+        local_path = Path(source)
+        spec_path = _find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
+        spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
+    else:
+        raise ValueError("source must be a URL (http/https) or file URL (file://...)")
+
+    _OPENAPI_SPEC_CACHE[source] = spec
+    return spec
+
+
+def _openapi_tag_descriptions(spec: dict[str, Any]) -> dict[str, str]:
+    tags = spec.get("tags") or []
+    descriptions: dict[str, str] = {}
+    for tag in tags:
+        if not isinstance(tag, dict):
             continue
-        if cls.__name__.endswith("Api"):
-            return cls
-    return None
+        name = tag.get("name")
+        desc = tag.get("description")
+        if isinstance(name, str) and isinstance(desc, str) and desc:
+            descriptions[name] = desc
+    return descriptions
 
 
-def _iter_toolsets(pkg: Any) -> list[tuple[str, type]]:
-    toolsets: list[tuple[str, type]] = []
-    if not getattr(pkg, "__path__", None):
-        return toolsets
-    for module_info in pkgutil.iter_modules(pkg.__path__):
-        if not module_info.ispkg:
+def _safe_identifier(value: str) -> str:
+    normalized = re.sub(r"[^0-9A-Za-z_]+", "_", value).strip("_")
+    if not normalized:
+        return "operation"
+    if normalized[0].isdigit():
+        normalized = f"op_{normalized}"
+    return normalized.lower()
+
+
+def _operation_fallback_name(method: str, path: str) -> str:
+    cleaned = path.replace("{", "").replace("}", "")
+    return _safe_identifier(f"{method}_{cleaned}")
+
+
+def _collect_param_names(param_defs: list[dict[str, Any]] | None) -> list[str]:
+    names: list[str] = []
+    for param in param_defs or []:
+        if not isinstance(param, dict):
             continue
-        mod_name = module_info.name
-        client_mod_name = f"{pkg.__name__}.{mod_name}.client"
-        try:
-            client_mod = importlib.import_module(client_mod_name)
-        except ModuleNotFoundError:
-            # Skip packages that don't expose a client module (e.g. core, errors).
+        name = param.get("name")
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    operations: list[dict[str, Any]] = []
+    paths = spec.get("paths") or {}
+    if not isinstance(paths, dict):
+        return operations
+    for path, item in paths.items():
+        if not isinstance(item, dict):
             continue
-        for _, cls in inspect.getmembers(client_mod, inspect.isclass):
-            if cls.__module__ != client_mod.__name__:
+        path_params = _collect_param_names(item.get("parameters"))
+        for method in _OPENAPI_HTTP_METHODS:
+            operation = item.get(method)
+            if not isinstance(operation, dict):
                 continue
-            if cls.__name__.endswith("Client") and not cls.__name__.startswith("Async"):
-                toolsets.append((mod_name, cls))
-                break
-    return toolsets
+            tags = operation.get("tags") or ["default"]
+            if not isinstance(tags, list) or not tags:
+                tags = ["default"]
+            op_id = operation.get("operationId")
+            name = op_id if isinstance(op_id, str) and op_id else _operation_fallback_name(method, path)
+            op_params = path_params + _collect_param_names(operation.get("parameters"))
+            if operation.get("requestBody"):
+                op_params.append("body")
+            operations.append(
+                {
+                    "name": _safe_identifier(name),
+                    "method": method,
+                    "path": path,
+                    "tags": [t for t in tags if isinstance(t, str) and t] or ["default"],
+                    "summary": operation.get("summary") or "",
+                    "description": operation.get("description") or "",
+                    "params": op_params,
+                }
+            )
+    return operations
 
 
-def fern_list_namespaces(infra: InfraManager | None = None) -> list[str]:
+def _operation_signature(name: str, params: list[str]) -> str:
+    safe_params = [_safe_identifier(p) for p in params]
+    args = ", ".join([p for p in safe_params if p])
+    return f"def {name}({args})"
+
+
+def _openapi_tool_docs(entry: OpenApiInfra) -> list[InfraToolDoc]:
+    if (entry.type or _infer_sdk_type(entry)) != "openapi":
+        return []
+    spec = _load_openapi_spec(entry.source)
+    operations = _iter_openapi_operations(spec)
+    tools: list[InfraToolDoc] = []
+    for op in operations:
+        description_parts = [f"{op['method'].upper()} {op['path']}"]
+        if op["summary"]:
+            description_parts.append(op["summary"])
+        if op["description"]:
+            description_parts.append(op["description"])
+        description = "\n\n".join(description_parts)
+        signature = _operation_signature(op["name"], op["params"])
+        for tag in op["tags"]:
+            tools.append(
+                InfraToolDoc(
+                    name=op["name"],
+                    toolset=tag,
+                    description=description,
+                    signature=signature,
+                )
+            )
+    return tools
+
+
+def openapi_list_namespaces(infra: InfraManager | None = None) -> list[str]:
     infra = infra or load_infra()
-    return sorted({entry.name for entry in infra.sdks if entry.name})
-
-
-def fern_list_toolsets(namespace_name: str, infra: InfraManager | None = None) -> list[str]:
-    entry = (infra or load_infra()).get(namespace_name)
-    if not isinstance(entry, OpenApiInfra):
-        return []
-    pkg = importlib.import_module(entry.name)
-    return [name for name, _ in _iter_toolsets(pkg)]
-
-
-def fern_list_tools(namespace_name: str, toolset_name: str, infra: InfraManager | None = None) -> list[str]:
-    entry = (infra or load_infra()).get(namespace_name)
-    if not isinstance(entry, OpenApiInfra):
-        return []
-    pkg = importlib.import_module(entry.name)
-    for name, cls in _iter_toolsets(pkg):
-        if name != toolset_name:
+    names: set[str] = set()
+    for entry in infra.sdks:
+        if not entry.name:
             continue
-        return [
-            method_name
-            for method_name, method in inspect.getmembers(cls, inspect.isfunction)
-            if not method_name.startswith("_")
-        ]
-    return []
+        entry_type = entry.type or _infer_sdk_type(entry)
+        if entry_type != "openapi":
+            continue
+        names.add(entry.name)
+    return sorted(names)
 
 
-def _parse_fern_method_doc(method: Any) -> DocModel:
-    """Parse complete docstring from a Fern method using DocModel.
+def openapi_list_toolsets(namespace_name: str, infra: InfraManager | None = None) -> list[str]:
+    entry = (infra or load_infra()).get(namespace_name)
+    if not isinstance(entry, OpenApiInfra):
+        return []
+    if (entry.type or _infer_sdk_type(entry)) != "openapi":
+        return []
+    spec = _load_openapi_spec(entry.source)
+    tag_descriptions = _openapi_tag_descriptions(spec)
+    operations = _iter_openapi_operations(spec)
+    tags = [tag for tag in tag_descriptions.keys()]
+    tags.extend({tag for op in operations for tag in op["tags"] if tag not in tag_descriptions})
+    if not tags and operations:
+        return ["default"]
+    return sorted(set(tags))
 
-    Returns:
-        DocModel with parsed documentation
-    """
-    docmodel = DocModel.from_function(method)
-    if "#### Example" in docmodel.description:
-        docmodel.description = docmodel.description.split("\n\n#### Example", 1)[0].strip()
-    return docmodel
+
+def openapi_list_tools(namespace_name: str, toolset_name: str, infra: InfraManager | None = None) -> list[str]:
+    entry = (infra or load_infra()).get(namespace_name)
+    if not isinstance(entry, OpenApiInfra):
+        return []
+    if (entry.type or _infer_sdk_type(entry)) != "openapi":
+        return []
+    spec = _load_openapi_spec(entry.source)
+    operations = _iter_openapi_operations(spec)
+    tools = [op["name"] for op in operations if toolset_name in op["tags"]]
+    return sorted(set(tools))
 
 
-def fern_docs(
+def openapi_docs(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
@@ -952,39 +1082,47 @@ def fern_docs(
 ) -> str:
     infra = infra or load_infra()
     sections: list[str] = []
-    namespaces = [namespace] if namespace else fern_list_namespaces(infra)
+    namespaces = [namespace] if namespace else openapi_list_namespaces(infra)
     for ns in namespaces:
         entry = infra.get(ns)
         if not isinstance(entry, OpenApiInfra):
             continue
-        pkg = importlib.import_module(entry.name)
+        if (entry.type or _infer_sdk_type(entry)) != "openapi":
+            continue
+        spec = _load_openapi_spec(entry.source)
+        info = spec.get("info") or {}
+        ns_desc = info.get("description") or info.get("title") or ""
         sections.append(f"# {ns}")
-        entry_client = _find_entry_client(pkg)
-        if entry_client is not None:
-            sig = _safe_signature(entry_client.__init__)
-            sections.append(f"Entry client: {entry_client.__name__}{sig}")
+        if ns_desc:
+            sections.append(ns_desc)
         sections.append("")
-        for ts_name, ts_cls in _iter_toolsets(pkg):
+
+        tag_descriptions = _openapi_tag_descriptions(spec)
+        operations = _iter_openapi_operations(spec)
+        toolsets = openapi_list_toolsets(ns, infra)
+        for ts_name in toolsets:
             if toolset and ts_name != toolset:
                 continue
             sections.append(f"## {ts_name}")
-            toolset_desc = _first_line(ts_cls.__doc__)
-            if not toolset_desc:
-                toolset_desc = f"Client: {ts_cls.__name__}{_safe_signature(ts_cls.__init__)}"
-            if toolset_desc:
-                sections.append(toolset_desc)
+            ts_desc = tag_descriptions.get(ts_name, "")
+            if ts_desc:
+                sections.append(ts_desc)
                 sections.append("")
-            for method_name, method in inspect.getmembers(ts_cls, inspect.isfunction):
-                if method_name.startswith("_"):
+            for op in operations:
+                if ts_name not in op["tags"]:
                     continue
-                if tool and method_name != tool:
+                if tool and op["name"] != tool:
                     continue
-                docmodel = _parse_fern_method_doc(method)
-                sections.append(f"### {method_name}")
-                if docmodel.signature:
-                    sections.append(_md_code(docmodel.signature))
-                if docmodel.description:
-                    sections.append(docmodel.description)
+                sections.append(f"### {op['name']}")
+                sections.append(_md_code(_operation_signature(op["name"], op["params"])))
+                description_parts = [f"{op['method'].upper()} {op['path']}"]
+                if op["summary"]:
+                    description_parts.append(op["summary"])
+                if op["description"]:
+                    description_parts.append(op["description"])
+                description = "\n\n".join(description_parts)
+                if description:
+                    sections.append(description)
                 sections.append("")
             sections.append("")
     return "\n".join(s for s in sections if s is not None)
@@ -1013,12 +1151,12 @@ def get_generator(name: str) -> DocGenerator:
 
 
 def list_generators() -> list[str]:
-    return sorted(name for name in _GENERATORS.keys() if name != "fern")
+    return sorted(_GENERATORS.keys())
 
 
 def list_namespaces(generator: str = "openapi", infra: InfraManager | None = None) -> list[str]:
     gen = get_generator(generator)
-    if generator in {"fern", "openapi", "mcp"}:
+    if generator in {"openapi", "mcp"}:
         return gen.list_namespaces(infra=infra)
     return gen.list_namespaces()
 
@@ -1027,7 +1165,7 @@ def list_toolsets(
     namespace: str, generator: str = "openapi", infra: InfraManager | None = None
 ) -> list[str]:
     gen = get_generator(generator)
-    if generator in {"fern", "openapi", "mcp"}:
+    if generator in {"openapi", "mcp"}:
         return gen.list_toolsets(namespace, infra=infra)
     return gen.list_toolsets(namespace)
 
@@ -1039,7 +1177,7 @@ def list_tools(
     infra: InfraManager | None = None,
 ) -> list[str]:
     gen = get_generator(generator)
-    if generator in {"fern", "openapi", "mcp"}:
+    if generator in {"openapi", "mcp"}:
         return gen.list_tools(namespace, toolset, infra=infra)
     return gen.list_tools(namespace, toolset)
 
@@ -1052,27 +1190,18 @@ def docs(
     infra: InfraManager | None = None,
 ) -> str:
     gen = get_generator(generator)
-    if generator in {"fern", "openapi", "mcp"}:
+    if generator in {"openapi", "mcp"}:
         return gen.docs(namespace=namespace, toolset=toolset, tool=tool, infra=infra)
     return gen.docs(namespace_name=namespace, toolset_name=toolset, tool_name=tool)
 
 
 register_generator(
-    "fern",
-    DocGenerator(
-        list_namespaces=fern_list_namespaces,
-        list_toolsets=fern_list_toolsets,
-        list_tools=fern_list_tools,
-        docs=fern_docs,
-    ),
-)
-register_generator(
     "openapi",
     DocGenerator(
-        list_namespaces=fern_list_namespaces,
-        list_toolsets=fern_list_toolsets,
-        list_tools=fern_list_tools,
-        docs=fern_docs,
+        list_namespaces=openapi_list_namespaces,
+        list_toolsets=openapi_list_toolsets,
+        list_tools=openapi_list_tools,
+        docs=openapi_docs,
     ),
 )
 register_generator(
