@@ -222,6 +222,24 @@ infra = _InfraProxy()
 import sys
 sys.modules['mtp.infra'] = infra
 
+
+def __getattr__(name: str):
+    try:
+        value = infra.__getattr__(name)
+    except AttributeError as exc:
+        raise AttributeError(f"module 'mtp' has no attribute {name!r}") from exc
+    setattr(sys.modules[__name__], name, value)
+    return value
+
+
+def __dir__():
+    names = set(globals().keys())
+    try:
+        names.update(infra.__dir__())
+    except Exception:
+        pass
+    return sorted(names)
+
 try:
     from .langchain import LangchainAdapter
 except Exception:  # optional dependency
