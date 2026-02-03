@@ -9,11 +9,11 @@ Usage notes (for AI):
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
 from typing import Any
 
-from ..registry import CmdToolEntry, InfraManager, load_infra, MTP_ROOT
+from .registry import CmdToolEntry, InfraManager, load_infra, MTP_ROOT
+from mtp.core.utils import split_cmd as _split_cmd_base
 import sys
 
 __all__ = ["load_cmds"]
@@ -25,12 +25,10 @@ _loaded: set[tuple[str, str, str]] = set()
 
 
 def _split_cmd(command: str) -> tuple[str, list[str]]:
-    if not command:
-        raise RuntimeError("Command is required.")
-    tokens = shlex.split(command, posix=os.name != "nt")
-    if not tokens:
-        raise RuntimeError("Command is required.")
-    return tokens[0], tokens[1:]
+    try:
+        return _split_cmd_base(command)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def _run_cmd(entry: CmdToolEntry):
@@ -109,7 +107,7 @@ def _run_cmd(entry: CmdToolEntry):
         }
 
     desc = entry.description or f"Run command: {entry.command}"
-    from ..docgen import DocModel
+    from mtp.core.docgen import DocModel
 
     docmodel = DocModel.from_function(run)
     run.__docmodel__ = DocModel(description=desc, signature=docmodel.signature)
@@ -118,7 +116,7 @@ def _run_cmd(entry: CmdToolEntry):
 
 def load_cmds(infra: InfraManager | None = None) -> list[str]:
     infra = infra or load_infra()
-    from ..docgen import register_namespace, register_tool, register_toolset
+    from mtp.core.docgen import register_namespace, register_tool, register_toolset
 
     registered: list[str] = []
     for entry in infra.cmd_entries():

@@ -8,11 +8,11 @@ import inspect
 from pathlib import Path
 from typing import Any, Optional
 
-from .core.docgen import DocModel, iter_registered_tools
-from .core.mcp_client import call_tool, list_tools_sync
-from .core.registry import load_infra
-from .core.io import BlockingOutput
-from .core.runtime import Instance, ensure_instance
+from mtp.core.docgen import DocModel, iter_registered_tools
+from mtp.core.mcp_client import call_tool, list_tools_sync
+from mtp.infra.registry import load_infra
+from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.core.utils import exec_blocking_with_instance, resolve_instance
 from .help import tool_descriptions
 
 __all__ = ["MCPAdapter"]
@@ -32,7 +32,7 @@ class MCPAdapter:
         tool: str | None = None,
         infra_path: Optional[Path] = None,
     ) -> None:
-        self._instance = ensure_instance(instance)
+        self._instance = resolve_instance(instance, use_context=True)
         self._name = name
         self._aggregate = aggregate
         self._namespace = namespace
@@ -100,11 +100,10 @@ class MCPAdapter:
         registered: set[str] = set()
 
         def python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
-            active = ensure_instance(self._instance)
+            active = resolve_instance(self._instance, use_context=True)
             self._instance = active
-            if notebook_path:
-                active.set_notebook_path(notebook_path)
-            return active.exec(code=code)
+            request = BlockingInput(code=code, notebook_path=notebook_path)
+            return exec_blocking_with_instance(request, active, set_notebook=True)
 
         tool(name="python_exec", description=descriptions["python_exec"])(python_exec)
         registered.add("python_exec")

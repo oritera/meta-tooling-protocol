@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 
-from .registry import MTP_ROOT
+from mtp.infra.registry import MTP_ROOT
 
 
 def venv_root(use_global: bool) -> Path:

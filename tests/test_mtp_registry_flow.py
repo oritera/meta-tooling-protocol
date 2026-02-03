@@ -9,7 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from mtp.cli import app as cli_app
-from mtp.core.registry import InfraManager, PythonInfra, load_infra, save_infra
+from mtp.infra.registry import InfraManager, PythonInfra, load_infra, save_infra
 from mtp.core.mtp_registry import add_registry, local_infra_dir, read_mtp_yaml, write_mtp_yaml
 
 
@@ -67,7 +67,7 @@ def _chdir(path: Path):
 
 @contextmanager
 def _mtp_root(root: Path):
-    import mtp.core.registry as registry
+    import mtp.infra.registry as registry
     import mtp.core.mtp_registry as mtp_registry
     import mtp.cli.app as app
 

@@ -3,7 +3,7 @@ Example: start an MCP HTTP server with custom tools, pure Python.
 """
 
 from mtp.core.docgen import namespace, toolset, tool
-from mtp.mcp_server import MCPAdapter
+from mtp.adapters import MCPAdapter
 
 
 namespace("demo")

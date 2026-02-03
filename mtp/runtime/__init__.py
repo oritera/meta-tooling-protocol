@@ -1,0 +1,63 @@
+"""
+Runtime primitives for MTP.
+"""
+
+from __future__ import annotations
+
+from .io import (
+    BlockingInput,
+    BlockingOutput,
+    InstanceStatus,
+    Traceback,
+    TracebackFrame,
+)
+from .runtime import (
+    Instance,
+    get_instance,
+    set_instance,
+    clear_instance,
+    ensure_instance,
+    new_instance,
+    close_instance,
+    get_global_heap,
+    heap_get,
+    heap_set,
+    heap_delete,
+    heap_keys,
+    heap_clear,
+    heap_release,
+    heap_lock,
+    heap_try_lock,
+)
+
+__all__ = [
+    "BlockingInput",
+    "BlockingOutput",
+    "InstanceStatus",
+    "Traceback",
+    "TracebackFrame",
+    "Instance",
+    "get_instance",
+    "set_instance",
+    "clear_instance",
+    "ensure_instance",
+    "new_instance",
+    "close_instance",
+    "get_global_heap",
+    "heap_get",
+    "heap_set",
+    "heap_delete",
+    "heap_keys",
+    "heap_clear",
+    "heap_release",
+    "heap_lock",
+    "heap_try_lock",
+    "register_runtime_tools",
+]
+
+
+def register_runtime_tools() -> None:
+    """Register mtp.runtime tools for docs and in-process use."""
+    from . import runtime_tools as _runtime_tools
+
+    return None

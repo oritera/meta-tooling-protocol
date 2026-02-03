@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from .core import exec_doc
+from mtp.core import exec_doc
 
 __all__ = [
     "tool_descriptions",

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .core.io import BlockingInput, BlockingOutput
-from .core.runtime import Instance, ensure_instance
+from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.core.utils import exec_blocking
 from .help import exec_description, tool_descriptions
 
 __all__ = ["LangchainAdapter"]
@@ -17,9 +17,11 @@ def _execute(
     request: BlockingInput,
     instance: Optional[Instance],
 ) -> BlockingOutput:
-    active = ensure_instance(instance)
-    return active.exec(
-        code=request.code,
+    return exec_blocking(
+        request,
+        instance,
+        use_context=True,
+        set_notebook=False,
     )
 
 

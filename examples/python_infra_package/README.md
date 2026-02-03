@@ -27,14 +27,14 @@ PowerShell:
 
 ```
 $env:MTP_INFRA = (Resolve-Path .\infra.yaml)
-python -c "from mtp import mytools_example; print(mytools_example.math.add(a=2, b=3)); print(mytools_example.text.upper(value='hello'))"
+python -c "from mtp.infra import mytools_example; print(mytools_example.math.add(a=2, b=3)); print(mytools_example.text.upper(value='hello'))"
 ```
 
 Bash:
 
 ```
 export MTP_INFRA=$(pwd)/infra.yaml
-python -c "from mtp import mytools_example; print(mytools_example.math.add(a=2, b=3)); print(mytools_example.text.upper(value='hello'))"
+python -c "from mtp.infra import mytools_example; print(mytools_example.math.add(a=2, b=3)); print(mytools_example.text.upper(value='hello'))"
 ```
 
 ## Notes

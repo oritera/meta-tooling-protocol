@@ -6,8 +6,8 @@ from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 
 from mtp.core.mcp_client import ToolInfo
-from mtp.core.registry import InfraManager, McpInfra, save_infra
-from mtp.mcp_server import MCPAdapter
+from mtp.infra.registry import InfraManager, McpInfra, save_infra
+from mtp.adapters import MCPAdapter
 
 
 class DummyServer:
@@ -47,8 +47,8 @@ class McpAdapterProxyTests(TestCase):
                 },
             )
 
-            with patch("mtp.mcp_server.list_tools_sync", return_value=[tool_info]), patch(
-                "mtp.mcp_server.call_tool", new=AsyncMock(return_value={"ok": True})
+            with patch("mtp.adapters.mcp_server.list_tools_sync", return_value=[tool_info]), patch(
+                "mtp.adapters.mcp_server.call_tool", new=AsyncMock(return_value={"ok": True})
             ) as mock_call:
                 mtp = MCPAdapter(aggregate=False, infra_path=infra_path)
                 mtp._register_mcp_tools(server, set())

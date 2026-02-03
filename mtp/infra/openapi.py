@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..docgen import (
+from mtp.core.docgen import (
     docs as _docs,
     list_namespaces as _list_namespaces,
     list_toolsets as _list_toolsets,
     list_tools as _list_tools,
 )
-from ..registry import InfraManager
+from .registry import InfraManager
 
 __all__ = [
     "list_namespaces",

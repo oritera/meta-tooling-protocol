@@ -18,7 +18,7 @@ import typer
 from rich.console import Console
 
 from . import infra as infra_cli
-from .utils import show_header
+from .utils import show_header, infra_root, sdk_root, cleanup_paths
 from mtp.core.docgen import docs as generate_docs, help_doc as generate_help
 from mtp.core.mcp_registry import (
     MCP_REGISTRY_BASE,
@@ -41,7 +41,7 @@ from mtp.core.mtp_registry import (
     read_mtp_yaml,
     write_mtp_yaml,
 )
-from mtp.core.registry import (
+from mtp.infra.registry import (
     CmdInfra,
     CmdTool,
     InfraManager,
@@ -59,9 +59,9 @@ from mtp.core.python_tools import (
     alias_path,
     store_path,
 )
+from mtp.core.utils import split_cmd, infer_api_type, first_line
 from mtp.core.venv import ensure_venv, install_packages, venv_root
-from mtp.api import APIAdapter
-from mtp.mcp_server import MCPAdapter
+from mtp.adapters import APIAdapter, MCPAdapter
 from mtp.core.mcp_client import list_tools_sync
 
 
@@ -115,12 +115,11 @@ def _alias_cmd(command: str) -> str:
 
 
 def _split_cmd_value(command: str) -> tuple[str, list[str]]:
-    if not command:
-        _fail("Command is required.")
-    tokens = shlex.split(command, posix=os.name != "nt")
-    if not tokens:
-        _fail("Command is required.")
-    return tokens[0], tokens[1:]
+    try:
+        return split_cmd(command)
+    except ValueError as exc:
+        _fail(str(exc))
+    return "", []
 
 
 def _format_cmd_value(tokens: list[str]) -> str:
@@ -138,38 +137,19 @@ def _resolve_cmd_path(cmd_name: str) -> Path | None:
     return None
 
 
-def _infra_root(infra_path: Path | None) -> Path:
-    if infra_path:
-        return infra_path.parent
-    return MTP_ROOT
-
-
-def _sdk_root(infra_path: Path | None) -> Path:
-    return _infra_root(infra_path) / "sdks"
-
-
 def _infra_cmd_root(infra_path: Path | None) -> Path:
-    return _infra_root(infra_path) / "infra" / "cmd"
-
-
-def _cleanup_paths(*paths: Path) -> None:
-    for path in paths:
-        if path.exists():
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
+    return infra_root(infra_path) / "infra" / "cmd"
 
 
 def _remove_sdk_output(name: str, infra_path: Path | None, keep_sources: bool) -> None:
-    base_root = _infra_root(infra_path)
+    base_root = infra_root(infra_path)
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
     client_root = cache_root / "openapi" / name
-    sdk_root = _sdk_root(infra_path) / name
-    _cleanup_paths(sdk_root)
+    sdk_root_path = sdk_root(infra_path) / name
+    cleanup_paths(sdk_root_path)
     if not keep_sources:
-        _cleanup_paths(sources_root, client_root)
+        cleanup_paths(sources_root, client_root)
 
 
 
@@ -288,22 +268,10 @@ def _apply_defaults(defs: list[InputDef], target: dict[str, str]) -> list[str]:
     return missing
 
 
-def _first_line(value: str | None) -> str:
-    if not value:
-        return ""
-    return value.strip().splitlines()[0]
-
-
-def _infer_api_type(source: str) -> str:
-    parsed = urlparse(source)
-    path = parsed.path if parsed.scheme else source
-    return "grpc" if path.lower().endswith(".proto") else "openapi"
-
-
 def _list_infra_lines(registry: InfraManager) -> list[str]:
     lines: list[str] = []
     for entry in registry.sdks:
-        entry_type = entry.type or _infer_api_type(entry.source)
+        entry_type = entry.type or infer_api_type(entry.source)
         lines.append(f"sdk {entry.name} ({entry_type}) - source={entry.source}")
     for entry in registry.mcps:
         details: list[str] = []
@@ -319,7 +287,7 @@ def _list_infra_lines(registry: InfraManager) -> list[str]:
         elif entry.command:
             cmd = " ".join([entry.command, *entry.args]).strip()
             details.append(f"command={cmd}")
-        desc = _first_line(entry.description)
+        desc = first_line(entry.description)
         if desc:
             details.append(f"desc={desc}")
         summary = ", ".join(details) if details else "registered"
@@ -328,7 +296,7 @@ def _list_infra_lines(registry: InfraManager) -> list[str]:
         details = [f"path={entry.path}"]
         if entry.module:
             details.append(f"module={entry.module}")
-        desc = _first_line(entry.description)
+        desc = first_line(entry.description)
         if desc:
             details.append(f"desc={desc}")
         lines.append(f"python {entry.name} - {', '.join(details)}")
@@ -341,7 +309,7 @@ def _list_infra_lines(registry: InfraManager) -> list[str]:
                 details.append(f"cwd={tool.cwd}")
             if tool.shell:
                 details.append("shell=true")
-            desc = _first_line(tool.description)
+            desc = first_line(tool.description)
             if desc:
                 details.append(f"desc={desc}")
             lines.append(f"cmd {entry.name} - {', '.join(details)}")
@@ -1242,7 +1210,7 @@ def _doc_openapi(
     if not registry.sdks:
         _fail("No infra SDKs registered. Run `mtp add <name> --openapi <spec>` first.")
     try:
-        sys.path.insert(0, str(_sdk_root(infra_path)))
+        sys.path.insert(0, str(sdk_root(infra_path)))
         content = generate_docs(
             namespace=namespace,
             toolset=toolset,
@@ -1275,7 +1243,7 @@ def _doc_auto(
     registry = load_infra(infra_path)
     try:
         if registry.sdks:
-            sys.path.insert(0, str(_sdk_root(infra_path)))
+            sys.path.insert(0, str(sdk_root(infra_path)))
         content = generate_help(
             namespace=namespace,
             toolset=toolset,

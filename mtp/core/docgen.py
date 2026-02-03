@@ -15,9 +15,20 @@ import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from .registry import InfraManager, OpenApiInfra, load_infra
+from mtp.infra.registry import (
+    DocModel,
+    ToolModel,
+    ToolsetModel,
+    NamespaceModel,
+    Registry,
+    registry,
+    InfraManager,
+    OpenApiInfra,
+    load_infra,
+)
 from .python_tools import load_tools, name_module
 from .mcp_client import list_tools_sync
+from .utils import find_openapi_spec_file
 
 __all__ = [
     "DocModel",
@@ -69,192 +80,7 @@ def render_sections(sections: list[tuple[str, str]]) -> str:
     return "\n\n".join(rendered)
 
 
-class DocModel(BaseModel):
-    description: str = ""
-    signature: str = ""
 
-    def get_short_description(self) -> str:
-        return self.description.split("\n\n####")[0].strip()
-
-    @classmethod
-    def from_docstring(cls, docstring: str, fallback: str = "") -> "DocModel":
-        from docstring_parser import parse
-
-        if not docstring:
-            return cls(description=fallback)
-
-        parsed = parse(docstring)
-        parts = [p for p in [parsed.short_description, parsed.long_description] if p]
-        return cls(description="\n\n".join(parts) or fallback)
-
-    @classmethod
-    def from_function(cls, func: Callable[..., Any]) -> "DocModel":
-        from docstring_parser import parse
-
-        if not func.__doc__:
-            return cls(description=func.__name__, signature=f"def {func.__name__}{inspect.signature(func)}")
-
-        parsed = parse(func.__doc__)
-        parts = [p for p in [parsed.short_description, parsed.long_description] if p]
-
-        for meta in parsed.meta:
-            if type(meta).__name__ == "DocstringExample" and meta.description:
-                parts.append(f"#### Example\n\n{meta.description}")
-
-        description = "\n\n".join(parts) if parts else func.__name__
-        signature = f"def {func.__name__}{inspect.signature(func)}"
-        return cls(description=description, signature=signature)
-
-    def _split_sections(self) -> tuple[str, list[tuple[str, str]]]:
-        description = self.description or ""
-        if "\n\n#### " not in description:
-            return description.strip(), []
-        parts = description.split("\n\n#### ")
-        short_desc = parts[0].strip()
-        sections: list[tuple[str, str]] = []
-        for section in parts[1:]:
-            title, _, body = section.partition("\n\n")
-            title = title.strip() or "Details"
-            sections.append((title, body.strip()))
-        return short_desc, sections
-
-    def man(self, tool_name: str = "") -> str:
-        short_desc, sections = self._split_sections()
-
-        parts = []
-        if tool_name:
-            parts.append(_md_section(1, tool_name, short_desc))
-        else:
-            parts.append(short_desc)
-
-        if self.signature:
-            parts.append(_md_section(2, "Signature", _md_code(self.signature)))
-
-        for title, content in sections:
-            if not content:
-                continue
-            parts.append(_md_section(2, title, content))
-
-        return "\n\n".join(parts)
-
-
-class ToolModel(BaseModel):
-    name: str
-    func: Any = Field(exclude=True)
-    docmodel: DocModel = Field(default_factory=DocModel)
-
-    def man(self) -> str:
-        return self.docmodel.man(self.name)
-
-
-class ToolsetModel(BaseModel):
-    name: str
-    obj: type | None = Field(default=None, exclude=True)
-    tools: dict[str, ToolModel] = Field(default_factory=dict)
-    docmodel: DocModel = Field(default_factory=DocModel)
-
-    def man(self) -> str:
-        sections = [_md_section(1, self.name, self.docmodel.description), _md_section(2, "tool")]
-        for tool in self.tools.values():
-            content = [tool.docmodel.get_short_description()]
-            if tool.docmodel.signature:
-                content.extend(["", _md_code(tool.docmodel.signature)])
-            sections.append(_md_section(3, tool.name, *content))
-        return "\n\n".join(sections)
-
-
-class NamespaceModel(BaseModel):
-    name: str
-    obj: Any = Field(default=None, exclude=True)
-    toolsets: dict[str, ToolsetModel] = Field(default_factory=dict)
-    tools: dict[str, ToolModel] = Field(default_factory=dict)
-    docmodel: DocModel = Field(default_factory=DocModel)
-
-    def man(self) -> str:
-        sections = [_md_section(1, self.name, self.docmodel.description)]
-
-        sub_namespaces = [
-            n
-            for n in registry.list_namespaces()
-            if n.startswith(f"{self.name}.") and n.count(".") == self.name.count(".") + 1
-        ]
-        if sub_namespaces:
-            sections.append(_md_section(2, "namespace"))
-            for sub_ns in sub_namespaces:
-                ns_model = registry.get_namespace(sub_ns)
-                sections.append(_md_section(3, sub_ns.split(".")[-1], ns_model.docmodel.description))
-
-        if self.toolsets:
-            sections.append(_md_section(2, "toolset"))
-            for ts in self.toolsets.values():
-                sections.append(_md_section(3, ts.name, ts.docmodel.description))
-
-        if self.tools:
-            sections.append(_md_section(2, "tool"))
-            for t in self.tools.values():
-                content = [t.docmodel.description]
-                if t.docmodel.signature:
-                    content.extend(["", _md_code(t.docmodel.signature)])
-                sections.append(_md_section(3, t.name, *content))
-
-        return "\n\n".join(sections)
-
-
-class Registry:
-    def __init__(self) -> None:
-        self._namespaces: dict[str, NamespaceModel] = {}
-
-    def register_namespace(self, name: str, obj: Any) -> None:
-        if name in self._namespaces:
-            return
-        docmodel = DocModel.from_docstring(obj.__doc__ if obj else "", name)
-        self._namespaces[name] = NamespaceModel(name=name, obj=obj, docmodel=docmodel)
-
-    def register_toolset(self, namespace_name: str, name: str, obj: type) -> None:
-        self.register_namespace(namespace_name, None)
-        if name in self._namespaces[namespace_name].toolsets:
-            return
-        docmodel = DocModel.from_docstring(obj.__doc__ if obj else "", name)
-        self._namespaces[namespace_name].toolsets[name] = ToolsetModel(
-            name=name, obj=obj, docmodel=docmodel
-        )
-
-    def register_tool(self, namespace_name: str, toolset_name: str, name: str, func: Any) -> None:
-        self.register_namespace(namespace_name, None)
-        if toolset_name not in self._namespaces[namespace_name].toolsets:
-            self.register_toolset(namespace_name, toolset_name, None)
-        docmodel = getattr(func, "__docmodel__", DocModel(description=name))
-        self._namespaces[namespace_name].toolsets[toolset_name].tools[name] = ToolModel(
-            name=name, func=func, docmodel=docmodel
-        )
-
-    def register_namespace_tool(self, namespace_name: str, name: str, func: Any) -> None:
-        self.register_namespace(namespace_name, None)
-        docmodel = getattr(func, "__docmodel__", DocModel(description=name))
-        self._namespaces[namespace_name].tools[name] = ToolModel(name=name, func=func, docmodel=docmodel)
-
-    def get_namespace(self, name: str) -> NamespaceModel | None:
-        return self._namespaces.get(name)
-
-    def get_toolset(self, namespace_name: str, toolset_name: str) -> ToolsetModel | None:
-        ns = self._namespaces.get(namespace_name)
-        return ns.toolsets.get(toolset_name) if ns else None
-
-    def get_tool(self, namespace_name: str, toolset_name: str, tool_name: str) -> ToolModel | None:
-        ts = self.get_toolset(namespace_name, toolset_name)
-        return ts.tools.get(tool_name) if ts else None
-
-    def list_namespaces(self) -> list[str]:
-        return list(self._namespaces.keys())
-
-    def list_toolsets(self, namespace_name: str) -> list[str]:
-        return list(self._namespaces[namespace_name].toolsets.keys())
-
-    def list_tools(self, namespace_name: str, toolset_name: str) -> list[str]:
-        return list(self._namespaces[namespace_name].toolsets[toolset_name].tools.keys())
-
-
-registry = Registry()
 
 
 def _is_manual_namespace(name: str) -> bool:
@@ -268,7 +94,7 @@ def _is_mcp_namespace(name: str, infra: InfraManager | None = None) -> bool:
 
 def _load_infra(infra: InfraManager | None = None) -> None:
     load_tools(infra)
-    from .infra import cmd as cmd_infra
+    from mtp.infra import cmd as cmd_infra
 
     cmd_infra.load_cmds(infra)
 
@@ -482,7 +308,12 @@ def tool(name: str | None = None, desc: str | None = None):
             module = _sys.modules[owner.__module__]
             namespace_name = getattr(module, "__namespace__", None)
             if not namespace_name:
-                namespace_name = module.__name__
+                parent_ns = None
+                if "." in module.__name__:
+                    parent_module = _sys.modules.get(module.__name__.rsplit(".", 1)[0])
+                    if parent_module:
+                        parent_ns = getattr(parent_module, "__namespace__", None)
+                namespace_name = parent_ns or module.__name__
                 module.__namespace__ = namespace_name
                 registry.register_namespace(namespace_name, module)
                 module.man = lambda: registry.get_namespace(namespace_name).man()
@@ -531,10 +362,14 @@ def tool(name: str | None = None, desc: str | None = None):
             module = _sys.modules[func.__module__]
             namespace_name = getattr(module, "__namespace__", None)
             if not namespace_name:
-                namespace_name = module.__name__
+                namespace_name = "default"
                 module.__namespace__ = namespace_name
                 registry.register_namespace(namespace_name, module)
                 module.man = lambda: registry.get_namespace(namespace_name).man()
+                toolset_name = module.__name__.split(".")[-1]
+                registry.register_toolset(namespace_name, toolset_name, None)
+                registry.register_tool(namespace_name, toolset_name, tool_name, wrapped)
+                return wrapped
             namespace_name = cast(str, namespace_name)
             registry.register_namespace_tool(namespace_name, tool_name, wrapped)
             return wrapped
@@ -558,7 +393,12 @@ def toolset(name: str | None = None):
         module = _sys.modules[cls.__module__]
         ns = getattr(module, "__namespace__", None)
         if not ns:
-            ns = module.__name__
+            parent_ns = None
+            if "." in module.__name__:
+                parent_module = _sys.modules.get(module.__name__.rsplit(".", 1)[0])
+                if parent_module:
+                    parent_ns = getattr(parent_module, "__namespace__", None)
+            ns = parent_ns or module.__name__
             module.__namespace__ = ns
             registry.register_namespace(ns, module)
             module.man = lambda: registry.get_namespace(ns).man()
@@ -789,7 +629,7 @@ def combined_docs(infra: InfraManager | None = None, tool: str | None = None) ->
     for name, entry_type, desc, tools in sorted(entries, key=lambda item: item[0]):
         lines.append(f"## {name}")
         lines.append(f"type: {entry_type}")
-        lines.append(f"import: from mtp import {name}")
+        lines.append(f"import: from mtp.infra import {name}")
         if desc:
             lines.append(desc)
         lines.append("")
@@ -908,12 +748,6 @@ def mcp_docs(
     return "\n".join(section for section in sections if section is not None)
 
 
-def _first_line(doc: str | None) -> str:
-    if not doc:
-        return ""
-    return doc.strip().splitlines()[0]
-
-
 _OPENAPI_HTTP_METHODS = ("get", "post", "put", "delete", "patch", "options", "head", "trace")
 _OPENAPI_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 
@@ -929,23 +763,6 @@ def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("OpenAPI spec must be a JSON/YAML object")
     return data
-
-
-def _find_openapi_spec_file(spec_root: Path) -> Path:
-    candidates = [
-        spec_root / "openapi.yaml",
-        spec_root / "openapi.yml",
-        spec_root / "openapi.json",
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    matches: list[Path] = []
-    for pattern in ("*.yaml", "*.yml", "*.json"):
-        matches.extend(spec_root.glob(pattern))
-    if len(matches) == 1:
-        return matches[0]
-    raise ValueError(f"OpenAPI spec must be a file (found directory: {spec_root})")
 
 
 def _load_openapi_spec(source: str) -> dict[str, Any]:
@@ -967,11 +784,11 @@ def _load_openapi_spec(source: str) -> dict[str, Any]:
         elif len(local_raw) >= 3 and local_raw[2] == ":":
             local_raw = local_raw.lstrip("/")
         local_path = Path(url2pathname(local_raw))
-        spec_path = _find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
+        spec_path = find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
         spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
     elif not scheme:
         local_path = Path(source)
-        spec_path = _find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
+        spec_path = find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
         spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
     else:
         raise ValueError("source must be a URL (http/https) or file URL (file://...)")

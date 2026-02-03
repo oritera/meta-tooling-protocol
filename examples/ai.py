@@ -10,8 +10,9 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.run import AgentRunResultEvent
 
-from mtp import Instance, PydanticAdapter
-from mtp.core.io import BlockingOutput
+from mtp.runtime import Instance
+from mtp.adapters import PydanticAdapter
+from mtp.runtime import BlockingOutput
 
 
 class InfraResult(BaseModel):
