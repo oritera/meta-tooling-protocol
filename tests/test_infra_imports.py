@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from mtp.core.docgen import help_doc
-from mtp.core.registry import (
+from mtp.infra.registry import (
     CmdInfra,
     CmdTool,
     InfraManager,
@@ -33,10 +33,10 @@ def _infra_env(path: Path):
 
 
 def _clear_mtp_attr(name: str) -> None:
-    import mtp
+    import mtp.infra as infra
 
-    if name in mtp.__dict__:
-        del mtp.__dict__[name]
+    if name in infra.__dict__:
+        del infra.__dict__[name]
 
 
 class InfraImportTests(TestCase):
@@ -63,7 +63,7 @@ class InfraImportTests(TestCase):
 
             with _infra_env(infra_path):
                 _clear_mtp_attr("hello_cmd")
-                from mtp import hello_cmd
+                from mtp.infra import hello_cmd
 
                 result = hello_cmd()
                 self.assertEqual(result["returncode"], 0)
@@ -107,7 +107,7 @@ class InfraImportTests(TestCase):
             with _infra_env(infra_path):
                 _clear_mtp_attr("mytools")
                 sys.modules.pop("mtp_dynamic.mytools_test", None)
-                from mtp import mytools
+                from mtp.infra import mytools
 
                 self.assertEqual(mytools.math.add(a=1, b=2), 3)
 
@@ -147,7 +147,7 @@ class InfraImportTests(TestCase):
             with _infra_env(infra_path):
                 _clear_mtp_attr("autotools")
                 sys.modules.pop("mtp_dynamic.autotools_test", None)
-                from mtp import autotools
+                from mtp.infra import autotools
 
                 self.assertEqual(autotools.MathTools.add(a=1, b=2), 3)
 
@@ -186,7 +186,7 @@ class InfraImportTests(TestCase):
             with _infra_env(infra_path):
                 _clear_mtp_attr("functools")
                 sys.modules.pop("mtp_dynamic.functools_test", None)
-                from mtp import functools
+                from mtp.infra import functools
 
                 self.assertEqual(functools.echo(value="ok"), "ok")
                 content = help_doc(namespace="functools", infra=registry)
@@ -270,7 +270,7 @@ class InfraImportTests(TestCase):
             with _infra_env(infra_path):
                 _clear_mtp_attr("petstore")
                 sys.modules.pop("petstore", None)
-                from mtp import petstore
+                from mtp.infra import petstore
 
                 self.assertEqual(petstore.NAME, "petstore")
 
@@ -293,7 +293,7 @@ class InfraImportTests(TestCase):
             with _infra_env(infra_path):
                 _clear_mtp_attr("github")
                 with patch("mtp.core.mcp_client.call_tool_sync", return_value={"ok": True}) as mock_call:
-                    from mtp import github
+                    from mtp.infra import github
 
                     result = github.list_repos(owner="anthropics")
                     self.assertEqual(result, {"ok": True})

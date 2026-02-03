@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest import TestCase
 
 from mtp.core.mcp_client import ToolCallResult, list_tools_sync
-from mtp.core.registry import InfraManager, McpInfra, save_infra
-from mtp.mcp_server import MCPAdapter
+from mtp.infra.registry import InfraManager, McpInfra, save_infra
+from mtp.adapters import MCPAdapter
 
 
 class DummyServer:

@@ -562,5 +562,5 @@ mtp api --host 0.0.0.0 --port 8000
 # 在另一个终端测试
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
-  -d '{"code": "from mtp import heap_keys; result = heap_keys()"}'
+  -d '{"code": "from mtp.runtime import heap_keys; result = heap_keys()"}'
 ```

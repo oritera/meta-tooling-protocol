@@ -42,7 +42,7 @@ requires = ["setuptools>=75.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["mtp", "mtp.core", "mtp.core.infra", "mtp.cli"]
+packages = ["mtp", "mtp.core", "mtp.runtime", "mtp.infra", "mtp.adapters", "mtp.cli"]
 
 [project.scripts]
 mtp = "mtp.cli.app:main"

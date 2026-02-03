@@ -4,7 +4,7 @@ Python infra helpers.
 
 from __future__ import annotations
 
-from ..python_tools import (
+from mtp.core.python_tools import (
     load_tools,
     resolve_path,
     alias_path,

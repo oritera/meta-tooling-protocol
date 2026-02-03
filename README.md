@@ -60,7 +60,7 @@ MTP 只暴露一个 `python_exec` 工具，AI 会自动用 Python 调用所有�
 ```python
 import sys
 from pydantic_ai import Agent
-from mtp import PydanticAdapter
+from mtp.adapters import PydanticAdapter
 
 agent = Agent('openai:gpt-4', tools=[PydanticAdapter().tool()])
 print(agent.run_sync(" ".join(sys.argv[1:])).data)
@@ -78,6 +78,22 @@ AI 会在 `python_exec` 中使用工具：
 from mtp.infra import playwright, github
 result = playwright.goto(url="https://example.com")
 repos = github.list_repos(owner="anthropics")
+```
+
+**工具可单独使用**：无需 MCP/CLI，直接通过 SDK 调用即可。完整 API 参考见 [SDK 使用指南](./docs/SDK_GUIDE.md)。
+
+### 通过代码启动 MCP 服务
+
+除了 `mtp mcp`，也可以直接在代码中启动 MCP 服务器：
+
+```python
+from mtp.adapters import MCPAdapter
+
+# stdio 模式（适合本地集成）
+MCPAdapter(aggregate=True).serve_stdio()
+
+# HTTP 模式
+# MCPAdapter(aggregate=True).serve_http(host="0.0.0.0", port=8000, path="/mcp")
 ```
 
 ### 工具管理

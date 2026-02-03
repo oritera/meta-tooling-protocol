@@ -7,8 +7,9 @@ from __future__ import annotations
 from importlib import util as importlib_util
 from pathlib import Path
 import sys
+import types
 
-from .registry import InfraManager, PythonInfra, load_infra
+from mtp.infra.registry import InfraManager, PythonInfra, load_infra
 
 __all__ = [
     "load_tools",
@@ -60,10 +61,18 @@ def import_module(path: Path, module_name: str, *, namespace_name: str | None = 
         path = init_path
     if path.suffix.lower() != ".py":
         raise RuntimeError(f"Python file expected: {path}")
+    _ensure_parent_packages(module_name)
     parent = str(path.parent)
     if parent not in sys.path:
         sys.path.insert(0, parent)
-    spec = importlib_util.spec_from_file_location(module_name, str(path))
+    if path.name == "__init__.py":
+        spec = importlib_util.spec_from_file_location(
+            module_name,
+            str(path),
+            submodule_search_locations=[str(path.parent)],
+        )
+    else:
+        spec = importlib_util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to import Python file: {path}")
     module = importlib_util.module_from_spec(spec)
@@ -75,6 +84,19 @@ def import_module(path: Path, module_name: str, *, namespace_name: str | None = 
     except Exception as exc:
         sys.modules.pop(module_name, None)
         raise RuntimeError(f"Failed to import Python file: {exc}") from exc
+
+
+def _ensure_parent_packages(module_name: str) -> None:
+    parts = module_name.split(".")
+    if len(parts) <= 1:
+        return
+    for idx in range(1, len(parts)):
+        pkg_name = ".".join(parts[:idx])
+        if pkg_name in sys.modules:
+            continue
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = []
+        sys.modules[pkg_name] = pkg
 
 
 def load_tools(infra: InfraManager | None = None) -> list[str]:

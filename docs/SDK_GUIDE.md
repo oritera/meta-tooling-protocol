@@ -46,7 +46,7 @@ pip install mtp[api,langchain,mcp]
 ### 基础代码执行
 
 ```python
-from mtp import Instance, BlockingOutput
+from mtp.runtime import Instance, BlockingOutput
 
 # 创建运行时实例
 inst = Instance()
@@ -63,7 +63,7 @@ print(out.stderr)  # 标准错误
 MTP 实例在多次执行之间保持状态：
 
 ```python
-from mtp import Instance
+from mtp.runtime import Instance
 
 inst = Instance()
 
@@ -84,7 +84,7 @@ print(out.result)  # 2
 MTP 约定通过 `result` 变量返回执行结果：
 
 ```python
-from mtp import Instance
+from mtp.runtime import Instance
 
 inst = Instance()
 
@@ -107,7 +107,7 @@ print(out.result)  # None
 ### 创建实例
 
 ```python
-from mtp import Instance, new_instance, ensure_instance
+from mtp.runtime import Instance, new_instance, ensure_instance
 
 # 方式 1: 直接创建
 inst = Instance()
@@ -122,7 +122,7 @@ inst = ensure_instance()
 ### 实例管理
 
 ```python
-from mtp import (
+from mtp.runtime import (
     get_instance,
     set_instance,
     clear_instance,
@@ -145,7 +145,7 @@ close_instance()
 ### 注册内置函数
 
 ```python
-from mtp import Instance
+from mtp.runtime import Instance
 
 inst = Instance()
 
@@ -163,7 +163,7 @@ print(out.result)  # 42
 ### Notebook 持久化
 
 ```python
-from mtp import Instance
+from mtp.runtime import Instance
 
 inst = Instance()
 
@@ -181,7 +181,7 @@ inst.exec(code="result = df.describe()")
 ### 执行超时
 
 ```python
-from mtp import Instance, BlockingInput
+from mtp.runtime import Instance, BlockingInput
 
 inst = Instance()
 
@@ -199,7 +199,7 @@ out = inst.exec(code="import time; time.sleep(100)", timeout=5)
 ### 基本操作
 
 ```python
-from mtp import heap_set, heap_get, heap_keys, heap_delete, heap_clear
+from mtp.runtime import heap_set, heap_get, heap_keys, heap_delete, heap_clear
 
 # 设置值
 heap_set("user", {"name": "Alice", "age": 30})
@@ -225,7 +225,7 @@ heap_clear()
 ### 并发锁操作
 
 ```python
-from mtp import heap_get, heap_set, heap_lock, heap_try_lock, heap_release
+from mtp.runtime import heap_get, heap_set, heap_lock, heap_try_lock, heap_release
 
 # 方式 1: 获取时锁定
 value = heap_get("shared_data", lock=True)
@@ -250,7 +250,7 @@ else:
 ### 在执行代码中使用堆
 
 ```python
-from mtp import Instance, heap_set, heap_get
+from mtp.runtime import Instance, heap_set, heap_get
 
 inst = Instance()
 
@@ -259,7 +259,7 @@ heap_set("config", {"debug": True})
 
 # 在执行的代码中访问
 out = inst.exec(code="""
-from mtp import heap_get
+from mtp.runtime import heap_get
 config = heap_get("config")
 result = config["debug"]
 """)
@@ -345,6 +345,21 @@ def standalone_tool(arg: str) -> str:
     return arg.upper()
 ```
 
+### 最简 @tool 用法（默认 namespace）
+
+当不显式调用 `namespace(...)` 时，`@tool()` 会自动注册到默认命名空间 `default`，并以“模块名/文件名”为 toolset 名称。
+
+```python
+from mtp.core.docgen import tool
+
+@tool()
+def echo(value: str) -> str:
+    return value
+
+# 注册路径示例：
+# default.<module_name>.echo
+```
+
 ---
 
 ## 适配器使用
@@ -352,7 +367,7 @@ def standalone_tool(arg: str) -> str:
 ### FastAPI 适配器
 
 ```python
-from mtp import APIAdapter
+from mtp.adapters import APIAdapter
 import uvicorn
 
 # 创建适配器
@@ -381,7 +396,7 @@ curl -X POST http://localhost:8000/mtp/python_exec \
 ### MCP 服务器
 
 ```python
-from mtp import MCPAdapter
+from mtp.adapters import MCPAdapter
 
 # 基础服务器
 server = MCPAdapter()
@@ -395,7 +410,7 @@ server.serve_http(host="0.0.0.0", port=8000, path="/mcp")
 **聚合模式 - 暴露所有注册的工具：**
 
 ```python
-from mtp import MCPAdapter
+from mtp.adapters import MCPAdapter
 
 server = MCPAdapter(aggregate=True)
 server.serve_stdio()
@@ -404,7 +419,7 @@ server.serve_stdio()
 **过滤特定工具：**
 
 ```python
-from mtp import MCPAdapter
+from mtp.adapters import MCPAdapter
 
 # 只暴露特定命名空间
 server = MCPAdapter(aggregate=True, namespace="myapi")
@@ -419,7 +434,7 @@ server = MCPAdapter(aggregate=True, namespace="myapi", toolset="math", tool="add
 ### Pydantic 适配器
 
 ```python
-from mtp import PydanticAdapter
+from mtp.adapters import PydanticAdapter
 
 adapter = PydanticAdapter()
 # 将工具转换为 Pydantic 模型用于验证
@@ -428,7 +443,7 @@ adapter = PydanticAdapter()
 ### LangChain 适配器
 
 ```python
-from mtp import LangchainAdapter
+from mtp.adapters import LangchainAdapter
 
 adapter = LangchainAdapter()
 # 将工具转换为 LangChain 工具
@@ -445,7 +460,7 @@ MTP 提供 MCP 客户端用于调用外部 MCP 服务器。
 
 ```python
 from mtp.core.mcp_client import list_tools_sync, call_tool_sync
-from mtp.core.registry import McpInfra
+from mtp.infra.registry import McpInfra
 
 # 定义 MCP 服务器
 entry = McpInfra(
@@ -472,7 +487,7 @@ print(result.content)
 ```python
 import asyncio
 from mtp.core.mcp_client import call_tool
-from mtp.core.registry import McpInfra
+from mtp.infra.registry import McpInfra
 
 async def main():
     entry = McpInfra(
@@ -542,3 +557,4 @@ asyncio.run(main())
 | `MCPAdapter` | MCP 服务器适配器 |
 | `PydanticAdapter` | Pydantic 适配器 |
 | `LangchainAdapter` | LangChain 适配器 |
+

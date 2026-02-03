@@ -1,7 +1,7 @@
 import unittest
 
 from mtp.core.docgen import help_doc
-from mtp.core.registry import CmdInfra, CmdTool, InfraManager, McpInfra
+from mtp.infra.registry import CmdInfra, CmdTool, InfraManager, McpInfra
 
 
 class DocgenFilterTests(unittest.TestCase):

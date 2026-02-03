@@ -8,12 +8,13 @@ Use notebook_path to persist outputs to an .ipynb file.
 
 How to read this doc (for AI):
 - The document has two top-level sections: `mtp` and `infra`.
-- `mtp` contains built-in runtime tools (toolsets + builtin tools).
+- `mtp` contains optional runtime tools (toolsets + builtin tools) when enabled.
 - `infra` lists registered external tools (cmd/python/mcp/sdk) by infra name.
 - Use the tool names exactly as listed in each section.
 - For python execution, call mtp.runtime.python_exec (MCP) or POST /mtp/python_exec (API).
 - For infra tools, import from `mtp.infra` and pass arguments via keyword args.
 - By default, imports resolve from ~/.mtp/infra.yaml; set MTP_INFRA to use a local infra.yaml.
+- Set MTP_REGISTER_RUNTIME_TOOLS=1 to register mtp.runtime tools.
 - Progressive discovery: use `help(tool_name)` to see detailed docs, `dir(tool_name)` to list methods.
 
 python_exec is the only external tool exposed by MTP.
@@ -24,7 +25,7 @@ Execute Python code and return stdout/stderr/result.
 
 #### Example
 
-code = "x = 1\\nresult = x + 1"
+code = "x = 1\nresult = x + 1"
 ```python
 def exec(self, code: 'str', timeout: 'int' = 30, notebook_path: 'Optional' = None, instance_id: 'Optional' = None) ->
 'BlockingOutput'
@@ -74,66 +75,29 @@ result = github.list_repos(owner="anthropics")
 ```
 
 Examples:
-    from mtp.core import Instance
+    from mtp.runtime import Instance
 
     inst = Instance()
-    out = inst.exec(code="x = 1\\nresult = x + 1")
+    out = inst.exec(code="x = 1\nresult = x + 1")
     print(out.result)
 
     # Persistent context across calls
     inst.exec(code="counter = 1")
-    out = inst.exec(code="counter += 1\\nresult = counter")
+    out = inst.exec(code="counter += 1\nresult = counter")
     print(out.result)
 
     # Shared heap helpers
-    from mtp.core import heap_set, heap_get
+    from mtp.runtime import heap_set, heap_get
     heap_set("job", {"status": "ok"})
     result = heap_get("job")
 """
 
-from .io import (
-    BlockingInput,
-    BlockingOutput,
-    InstanceStatus,
-    Traceback,
-    TracebackFrame,
-)
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
 from .docgen import DocModel as _DocModel, registry as _doc_registry
-from .runtime import (
-    Instance,
-    get_instance,
-    set_instance,
-    clear_instance,
-    ensure_instance,
-    new_instance,
-    close_instance,
-    get_global_heap,
-    heap_get,
-    heap_set,
-    heap_delete,
-    heap_keys,
-    heap_clear,
-    heap_release,
-    heap_lock,
-    heap_try_lock,
-)
-from .registry import (
-    InfraConfig,
-    OpenApiInfra,
-    PythonInfra,
-    McpInfra,
-    CmdInfra,
-    CmdTool,
-    CmdToolEntry,
-    InfraItem,
-    InfraManager,
-    MTP_ROOT,
-    REGISTRY_PATH_DEFAULT,
-    BaseInfraModel,
-    resolve_infra_path,
-    load_infra,
-    save_infra,
-)
 from .docgen import (
     DocModel,
     NamespaceModel,
@@ -155,53 +119,9 @@ from .docgen import (
     tool,
     toolset,
 )
-from .python_tools import load_tools
-from . import infra as infra
-from .venv import (
-    venv_root,
-    venv_python,
-    ensure_venv,
-    install_packages,
-)
+from mtp.infra.registry import MTP_ROOT, load_infra
 
 __all__ = [
-    "BlockingInput",
-    "BlockingOutput",
-    "InstanceStatus",
-    "Traceback",
-    "TracebackFrame",
-    "Instance",
-    "get_instance",
-    "set_instance",
-    "clear_instance",
-    "ensure_instance",
-    "new_instance",
-    "close_instance",
-    "get_global_heap",
-    "heap_get",
-    "heap_set",
-    "heap_delete",
-    "heap_keys",
-    "heap_clear",
-    "heap_release",
-    "heap_lock",
-    "heap_try_lock",
-    "InfraManager",
-    "InfraConfig",
-    "OpenApiInfra",
-    "PythonInfra",
-    "McpInfra",
-    "CmdInfra",
-    "CmdTool",
-    "CmdToolEntry",
-    "InfraItem",
-    "InfraManager",
-    "BaseInfraModel",
-    "MTP_ROOT",
-    "REGISTRY_PATH_DEFAULT",
-    "resolve_infra_path",
-    "load_infra",
-    "save_infra",
     "DocModel",
     "NamespaceModel",
     "Registry",
@@ -221,17 +141,12 @@ __all__ = [
     "namespace",
     "tool",
     "toolset",
-    "load_tools",
-    "infra",
-    "venv_root",
-    "venv_python",
-    "ensure_venv",
-    "install_packages",
     "mcp_api_doc",
     "mtp_doc",
     "runtime_doc",
     "infra_doc",
     "exec_doc",
+    "register_runtime_tools",
 ]
 
 
@@ -256,6 +171,9 @@ def _strip_first_heading(doc: str) -> str:
 
 
 def runtime_doc() -> str:
+    ns = _doc_registry.get_namespace("mtp")
+    if not ns or "runtime" not in ns.toolsets:
+        return ""
     return _strip_first_heading(docs(namespace="mtp", toolset="runtime", generator="manual").strip())
 
 
@@ -263,12 +181,10 @@ def infra_doc(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    infra_path: "Path | None" = None,
+    infra_path: Path | None = None,
 ) -> str:
-    from pathlib import Path
-
     registry = load_infra(infra_path if infra_path else None)
-    sections = []
+    sections: list[str] = []
 
     def _match(ns: str, ts: str | None, t: str) -> bool:
         if namespace and ns != namespace:
@@ -293,7 +209,6 @@ def infra_doc(
         for entry in registry.cmd:
             for tool_entry in entry.tools:
                 if not any([namespace, toolset, tool]) or _match(entry.name, None, tool_entry.name):
-                    # Use full description to provide complete usage examples
                     desc = tool_entry.description or f"Command-line tool: {tool_entry.command}"
 
                     call = (
@@ -323,7 +238,9 @@ def infra_doc(
         for entry in registry.mcps:
             if not any([namespace, toolset, tool]) or _match(entry.name, None, entry.name):
                 desc = entry.description or f"MCP server: {entry.name}"
-                mcp_docs.append(f"## {entry.name}\n{desc}\n```python\nfrom mtp import {entry.name}\nresult = {entry.name}.tool_name(arg=value)\n```")
+                mcp_docs.append(
+                    f"## {entry.name}\n{desc}\n```python\nfrom mtp.infra import {entry.name}\nresult = {entry.name}.tool_name(arg=value)\n```"
+                )
         if mcp_docs:
             sections.append("# MCP Tools\n\n" + "\n\n".join(mcp_docs))
 
@@ -339,7 +256,7 @@ def exec_doc(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    infra_path: "Path | None" = None,
+    infra_path: Path | None = None,
 ) -> str:
     return render_sections(
         [
@@ -351,3 +268,16 @@ def exec_doc(
     )
 
 
+def register_runtime_tools() -> None:
+    from mtp.runtime import register_runtime_tools as _register
+
+    _register()
+
+
+def _runtime_tools_enabled() -> bool:
+    value = os.getenv("MTP_REGISTER_RUNTIME_TOOLS", "0").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
+if _runtime_tools_enabled():
+    register_runtime_tools()

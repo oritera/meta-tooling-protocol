@@ -66,7 +66,7 @@ mtp add curl --cmd curl
 ```python
 import sys
 from pydantic_ai import Agent
-from mtp import PydanticAdapter
+from mtp.adapters import PydanticAdapter
 
 agent = Agent('openai:gpt-4', tools=[PydanticAdapter().tool()])
 print(agent.run_sync(" ".join(sys.argv[1:])).data)
@@ -90,7 +90,7 @@ MTP 支持多种 AI 框架，根据你的需求选择：
 | 框架 | 适用场景 | 集成方式 |
 |------|---------|---------|
 | **Pydantic AI** | 新项目、需要类型安全 | `PydanticAdapter().tool()` |
-| **LangChain** | 现有 LangChain 项目 | `LangChainAdapter().tools()` |
+| **LangChain** | 现有 LangChain 项目 | `LangchainAdapter().tools()` |
 | **Claude Code** | 交互式开发、原型验证 | `mtp mcp --aggregate` |
 | **OpenAI API** | 直接调用 OpenAI | `APIAdapter().app()` |
 
@@ -101,7 +101,8 @@ MTP 支持多种 AI 框架，根据你的需求选择：
 ```python
 from pydantic import BaseModel
 from pydantic_ai import Agent, ToolOutput
-from mtp import Instance, PydanticAdapter
+from mtp.runtime import Instance
+from mtp.adapters import PydanticAdapter
 
 # 定义输出结构
 class Result(BaseModel):
@@ -162,9 +163,9 @@ mtp mcp --aggregate
 ```python
 from langchain.agents import AgentExecutor, create_openai_functions_agent
 from langchain_openai import ChatOpenAI
-from mtp import LangChainAdapter
+from mtp.adapters import LangchainAdapter
 
-tools = LangChainAdapter().tools()
+tools = LangchainAdapter().tools()
 llm = ChatOpenAI(model="gpt-4")
 agent = create_openai_functions_agent(llm, tools, prompt)
 executor = AgentExecutor(agent=agent, tools=tools)
@@ -292,7 +293,7 @@ CMD ["python", "agent.py"]
 
 ```python
 # api_server.py
-from mtp import APIAdapter
+from mtp.adapters import APIAdapter
 
 adapter = APIAdapter()
 app = adapter.app(path="/mtp")
@@ -315,7 +316,7 @@ gunicorn api_server:app \
 
 ```python
 from fastapi import FastAPI
-from mtp import APIAdapter
+from mtp.adapters import APIAdapter
 
 adapter = APIAdapter()
 app = adapter.app(path="/mtp")
@@ -366,7 +367,7 @@ AI 生成的代码可能包含危险操作，建议：
 
 ```python
 from fastapi import FastAPI, Header, HTTPException
-from mtp import APIAdapter
+from mtp.adapters import APIAdapter
 
 adapter = APIAdapter()
 app = adapter.app(path="/mtp")
@@ -407,7 +408,7 @@ mtp doc
 **解决方案**：
 ```python
 # 检查工具输出
-from mtp import Instance
+from mtp.runtime import Instance
 
 instance = Instance()
 output = instance.exec("result = your_code")
@@ -451,11 +452,11 @@ import logging
 logging.basicConfig(level=logging.DEBUG)
 
 # 查看工具文档
-from mtp import tool_doc
-print(tool_doc())
+from mtp.core.docgen import help_doc
+print(help_doc())
 
 # 测试工具调用
-from mtp import Instance
+from mtp.runtime import Instance
 instance = Instance()
 output = instance.exec("result = 'test'")
 print(output)
@@ -478,3 +479,4 @@ MTP 的核心价值在于**简化 AI 与工具的集成**：
 - 查看 [核心设计](./CORE_DESIGN.md) 了解架构原理
 
 **需要帮助？** 查看项目文档或提交 Issue。
+

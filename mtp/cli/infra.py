@@ -20,16 +20,16 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from .utils import show_header
-from mtp.core.registry import (
+from .utils import show_header, infra_root, sdk_root, cleanup_paths
+from mtp.infra.registry import (
     InfraManager,
     OpenApiInfra,
     load_infra,
     save_infra,
-    MTP_ROOT,
     resolve_infra_path,
 )
 from mtp.core.docgen import docs as generate_docs
+from mtp.core.utils import find_openapi_spec_file, infer_api_type
 
 
 console = Console()
@@ -51,16 +51,6 @@ def _load_infra(path: Path | None = None) -> InfraManager:
 
 def _save_infra(registry: InfraManager, path: Path | None = None) -> None:
     save_infra(registry, _registry_path(path))
-
-
-def _infra_root(infra_path: Path | None) -> Path:
-    if infra_path:
-        return infra_path.parent
-    return MTP_ROOT
-
-
-def _sdk_root(infra_path: Path | None) -> Path:
-    return _infra_root(infra_path) / "sdks"
 
 
 def _find_entry(registry: InfraManager, name: str) -> Optional[OpenApiInfra]:
@@ -120,13 +110,6 @@ def _resolve_spec_path(api_type: Literal["openapi", "grpc"], source: str, source
     _fail("source must be a URL (http/https) or file URL (file://...)")
 
 
-def _infer_api_type(source: str) -> Literal["openapi", "grpc"]:
-    parsed = urlparse(source)
-    path = parsed.path if parsed.scheme else source
-    suffix = Path(path).suffix.lower()
-    return "grpc" if suffix == ".proto" else "openapi"
-
-
 def _load_openapi_client_config(path: Path) -> dict[str, object]:
     raw = path.read_text(encoding="utf-8")
     data = yaml.safe_load(raw) or {}
@@ -154,21 +137,10 @@ def _write_openapi_client_config(
 
 
 def _find_openapi_spec_file(spec_root: Path) -> Path:
-    candidates = [
-        spec_root / "openapi.yaml",
-        spec_root / "openapi.yml",
-        spec_root / "openapi.json",
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    patterns = ["*.yaml", "*.yml", "*.json"]
-    matches: list[Path] = []
-    for pattern in patterns:
-        matches.extend(spec_root.glob(pattern))
-    if len(matches) == 1:
-        return matches[0]
-    _fail(f"OpenAPI spec must be a file (found directory: {spec_root})")
+    try:
+        return find_openapi_spec_file(spec_root)
+    except ValueError as exc:
+        _fail(str(exc))
     return spec_root  # Unreachable.
 
 
@@ -240,15 +212,6 @@ def _patch_openapi_auth_defaults(
         client_path.write_text(updated, encoding="utf-8")
 
 
-def _cleanup_paths(*paths: Path) -> None:
-    for path in paths:
-        if path.exists():
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
-
-
 def _generate_sdk(
     *,
     name: str,
@@ -261,16 +224,16 @@ def _generate_sdk(
 ) -> Path:
     if api_type != "openapi":
         _fail("gRPC SDK generation is not supported by openapi-python-client.")
-    base_root = _infra_root(infra_path)
+    base_root = infra_root(infra_path)
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
     client_root = cache_root / "openapi" / name
-    sdk_root = _sdk_root(infra_path) / name
+    sdk_root_path = sdk_root(infra_path) / name
 
-    _cleanup_paths(sources_root, client_root, sdk_root)
+    cleanup_paths(sources_root, client_root, sdk_root_path)
     _ensure_dir(sources_root)
     _ensure_dir(client_root)
-    _ensure_dir(sdk_root)
+    _ensure_dir(sdk_root_path)
 
     console.print(f"[cyan]-> Source: {source}[/cyan]")
     spec_path_resolved = _resolve_spec_path(
@@ -293,15 +256,15 @@ def _generate_sdk(
     console.print("[cyan]-> Running SDK generator (openapi-python-client)[/cyan]")
     _run_openapi_python_client(
         spec_path=spec_path_resolved,
-        output_path=sdk_root,
+        output_path=sdk_root_path,
         config_path=config_path,
     )
     _patch_openapi_auth_defaults(
-        sdk_root=sdk_root,
+        sdk_root=sdk_root_path,
         auth_header_name=auth_header_name,
         auth_prefix=auth_prefix,
     )
-    return sdk_root
+    return sdk_root_path
 
 
 @infra_app.command("add")
@@ -337,7 +300,7 @@ def infra_add(
     if existing and not force:
         _fail(f"SDK already exists: {name} (use --force to overwrite)")
 
-    resolved_type = api_type or _infer_api_type(source)
+    resolved_type = api_type or infer_api_type(source)
     entry = OpenApiInfra(
         name=name,
         source=source,
@@ -389,7 +352,7 @@ def infra_list(
     table.add_column("Type", style="magenta")
     table.add_column("Source", style="yellow")
     for entry in registry.sdks:
-        entry_type = entry.type or _infer_api_type(entry.source)
+        entry_type = entry.type or infer_api_type(entry.source)
         table.add_row(
             entry.name,
             entry_type,
@@ -418,11 +381,11 @@ def infra_remove(
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
     client_root = cache_root / "openapi" / name
-    sdk_root = _sdk_root(infra) / name
+    sdk_root_path = sdk_root(infra) / name
 
-    _cleanup_paths(sdk_root)
+    cleanup_paths(sdk_root_path)
     if not keep_sources:
-        _cleanup_paths(sources_root, client_root)
+        cleanup_paths(sources_root, client_root)
 
     registry.remove(name)
     _save_infra(registry, infra)
@@ -441,7 +404,7 @@ def infra_index(
         if generator not in {"openapi", "openapi-python-client"}:
             console.print(f"[yellow]skip[/yellow] {entry.name} (generator={generator})")
             continue
-        api_type = entry.type or _infer_api_type(entry.source)
+        api_type = entry.type or infer_api_type(entry.source)
         if api_type == "grpc":
             console.print(f"[yellow]skip[/yellow] {entry.name} (grpc not supported)")
             continue
@@ -471,7 +434,7 @@ def infra_doc(
     if not registry.sdks:
         _fail("No infra SDKs registered. Run `mtp add <name> --openapi <spec>` first.")
     try:
-        sys.path.insert(0, str(_sdk_root(infra)))
+        sys.path.insert(0, str(sdk_root(infra)))
         content = generate_docs(
             namespace=namespace,
             toolset=toolset,

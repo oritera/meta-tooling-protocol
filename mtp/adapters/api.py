@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .core.io import BlockingInput, BlockingOutput
-from .core.runtime import Instance
+from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.core.utils import exec_blocking
 from .help import exec_description
 
 __all__ = ["APIAdapter"]
@@ -17,12 +17,11 @@ def _execute(
     request: BlockingInput,
     instance: Optional[Instance],
 ) -> BlockingOutput:
-    if instance is None:
-        instance = Instance()
-    if request.notebook_path:
-        instance.set_notebook_path(request.notebook_path)
-    return instance.exec(
-        code=request.code,
+    return exec_blocking(
+        request,
+        instance,
+        use_context=False,
+        set_notebook=True,
     )
 
 
