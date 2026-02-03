@@ -1,5 +1,8 @@
 """
 Runtime primitives for MTP.
+
+Provides Instance, heap functions, and runtime tools for executing Python code.
+For AI usage guide, see prompt.md in this directory.
 """
 
 from __future__ import annotations

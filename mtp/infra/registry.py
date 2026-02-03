@@ -117,8 +117,18 @@ class DocModel(BaseModel):
 
 class ToolModel(BaseModel):
     name: str
+    namespace: str = ""
+    toolset: str = ""
     func: Any = Field(exclude=True)
     docmodel: DocModel = Field(default_factory=DocModel)
+
+    @property
+    def description(self) -> str:
+        return self.docmodel.description
+
+    @property
+    def signature(self) -> str:
+        return self.docmodel.signature
 
     def man(self) -> str:
         return self.docmodel.man(self.name)
@@ -202,13 +212,29 @@ class Registry:
             self.register_toolset(namespace_name, toolset_name, None)
         docmodel = getattr(func, "__docmodel__", DocModel(description=name))
         self._namespaces[namespace_name].toolsets[toolset_name].tools[name] = ToolModel(
-            name=name, func=func, docmodel=docmodel
+            name=name,
+            namespace=namespace_name,
+            toolset=toolset_name,
+            func=func,
+            docmodel=docmodel
         )
 
     def register_namespace_tool(self, namespace_name: str, name: str, func: Any) -> None:
         self.register_namespace(namespace_name, None)
         docmodel = getattr(func, "__docmodel__", DocModel(description=name))
-        self._namespaces[namespace_name].tools[name] = ToolModel(name=name, func=func, docmodel=docmodel)
+        self._namespaces[namespace_name].tools[name] = ToolModel(
+            name=name,
+            namespace=namespace_name,
+            toolset="",
+            func=func,
+            docmodel=docmodel
+        )
+
+    def remove_toolset(self, namespace_name: str, toolset_name: str) -> None:
+        ns = self._namespaces.get(namespace_name)
+        if not ns:
+            return
+        ns.toolsets.pop(toolset_name, None)
 
     def get_namespace(self, name: str) -> NamespaceModel | None:
         return self._namespaces.get(name)

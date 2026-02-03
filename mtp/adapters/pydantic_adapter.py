@@ -37,7 +37,7 @@ class PydanticAdapter:
         toolset: str | None = None,
         tool: str | None = None,
         infra_path: Optional[Path] = None,
-    ) -> None:
+    ):
         self._instance = instance
         self._namespace = namespace
         self._toolset = toolset

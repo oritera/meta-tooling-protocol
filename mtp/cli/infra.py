@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Literal, NoReturn, Optional
+from typing import Literal, NoReturn, Optional, Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -23,10 +23,10 @@ from rich.table import Table
 from .utils import show_header, infra_root, sdk_root, cleanup_paths
 from mtp.infra.registry import (
     InfraManager,
+    MTP_ROOT,
     OpenApiInfra,
     load_infra,
     save_infra,
-    resolve_infra_path,
 )
 from mtp.core.docgen import docs as generate_docs
 from mtp.core.utils import find_openapi_spec_file, infer_api_type
@@ -41,16 +41,34 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
-def _registry_path(path: Path | None = None) -> Path:
-    return resolve_infra_path(path)
+def _registry_path(path: Path | None = None, use_global: bool = False) -> Path:
+    path = _normalize_path(path)
+    use_global = _normalize_flag(use_global)
+    if path is not None:
+        return path.expanduser()
+    if use_global:
+        return MTP_ROOT / "infra.yaml"
+    return Path.cwd() / "infra.yaml"
 
 
-def _load_infra(path: Path | None = None) -> InfraManager:
-    return load_infra(_registry_path(path))
+def _normalize_flag(value: Any) -> bool:
+    return value if isinstance(value, bool) else False
 
 
-def _save_infra(registry: InfraManager, path: Path | None = None) -> None:
-    save_infra(registry, _registry_path(path))
+def _normalize_path(value: Path | str | None) -> Path | None:
+    if isinstance(value, Path):
+        return value
+    if isinstance(value, str):
+        return Path(value)
+    return None
+
+
+def _load_infra(path: Path | None = None, use_global: bool = False) -> InfraManager:
+    return load_infra(_registry_path(path, use_global))
+
+
+def _save_infra(registry: InfraManager, path: Path | None = None, use_global: bool = False) -> None:
+    save_infra(registry, _registry_path(path, use_global))
 
 
 def _find_entry(registry: InfraManager, name: str) -> Optional[OpenApiInfra]:
@@ -288,6 +306,7 @@ def infra_add(
         None, "--auth-prefix", help="Override AuthenticatedClient prefix (e.g. empty for API keys)"
     ),
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
     force: bool = typer.Option(False, "--force", help="Overwrite existing SDK entry"),
 ) -> None:
     """
@@ -295,7 +314,8 @@ def infra_add(
     """
     show_header("Infra SDK Generator", "Generate internal SDKs from OpenAPI (openapi-python-client)", console)
 
-    registry = _load_infra(infra)
+    infra_path = _registry_path(infra, use_global)
+    registry = _load_infra(infra_path)
     existing = _find_entry(registry, name)
     if existing and not force:
         _fail(f"SDK already exists: {name} (use --force to overwrite)")
@@ -311,7 +331,7 @@ def infra_add(
     )
     if resolved_type == "grpc":
         registry.upsert(entry)
-        _save_infra(registry, infra)
+        _save_infra(registry, infra_path)
         console.print(
             Panel.fit(
                 f"[yellow]gRPC SDK generation is not supported yet.[/yellow]\n"
@@ -327,10 +347,10 @@ def infra_add(
         client_config=client_config,
         auth_header_name=auth_header_name,
         auth_prefix=auth_prefix,
-        infra_path=infra,
+        infra_path=infra_path,
     )
     registry.upsert(entry)
-    _save_infra(registry, infra)
+    _save_infra(registry, infra_path)
     console.print(
         Panel.fit(
             f"[green]SDK generated:[/green] {name}\n"
@@ -343,10 +363,12 @@ def infra_add(
 @infra_app.command("list")
 def infra_list(
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
 ) -> None:
     """List generated SDKs."""
     show_header("Infra SDK Registry", "Internal SDKs", console)
-    registry = _load_infra(infra)
+    infra_path = _registry_path(infra, use_global)
+    registry = _load_infra(infra_path)
     table = Table(show_header=True)
     table.add_column("Name", style="cyan")
     table.add_column("Type", style="magenta")
@@ -368,37 +390,41 @@ def infra_remove(
         False, "--keep-sources", help="Keep cached sources and generator config"
     ),
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
 ) -> None:
     """Remove an SDK entry and generated output."""
     show_header("Infra SDK Remove", "Remove internal SDKs", console)
 
-    registry = _load_infra(infra)
+    infra_path = _registry_path(infra, use_global)
+    registry = _load_infra(infra_path)
     entry = _find_entry(registry, name)
     if not entry:
         _fail(f"SDK not found: {name}")
 
-    base_root = _infra_root(infra)
+    base_root = infra_root(infra_path)
     cache_root = base_root / "infra"
     sources_root = cache_root / "sources" / name
     client_root = cache_root / "openapi" / name
-    sdk_root_path = sdk_root(infra) / name
+    sdk_root_path = sdk_root(infra_path) / name
 
     cleanup_paths(sdk_root_path)
     if not keep_sources:
         cleanup_paths(sources_root, client_root)
 
     registry.remove(name)
-    _save_infra(registry, infra)
+    _save_infra(registry, infra_path)
     console.print(f"[green]Removed SDK:[/green] {name}")
 
 
 @infra_app.command("index")
 def infra_index(
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
 ) -> None:
-    """Regenerate all SDKs from infra.yaml (default: ~/.mtp/infra.yaml)."""
+    """Regenerate all SDKs from infra.yaml (default: ./infra.yaml)."""
     show_header("Infra Index", "Regenerate infra SDKs", console)
-    registry = _load_infra(infra)
+    infra_path = _registry_path(infra, use_global)
+    registry = _load_infra(infra_path)
     for entry in registry.sdks:
         generator = entry.generator or registry.config.default_generator
         if generator not in {"openapi", "openapi-python-client"}:
@@ -415,7 +441,7 @@ def infra_index(
             client_config=None,
             auth_header_name=entry.auth_header_name,
             auth_prefix=entry.auth_prefix,
-            infra_path=infra,
+            infra_path=infra_path,
         )
         console.print(f"[green]Regenerated SDK:[/green] {entry.name}")
 
@@ -427,14 +453,16 @@ def infra_doc(
     tool: Optional[str] = typer.Option(None, "--tool", help="Tool name (e.g. list_pets)"),
     output: Optional[Path] = typer.Option(None, "--output", help="Write docs to file"),
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
+    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
 ) -> None:
     """Generate multi-level docs for infra SDKs."""
     show_header("Infra Docs", "Generate infra docs", console)
-    registry = _load_infra(infra)
+    infra_path = _registry_path(infra, use_global)
+    registry = _load_infra(infra_path)
     if not registry.sdks:
-        _fail("No infra SDKs registered. Run `mtp add <name> --openapi <spec>` first.")
+        _fail("No infra SDKs registered. Run `mtp add openapi <name> <spec>` first.")
     try:
-        sys.path.insert(0, str(sdk_root(infra)))
+        sys.path.insert(0, str(sdk_root(infra_path)))
         content = generate_docs(
             namespace=namespace,
             toolset=toolset,
