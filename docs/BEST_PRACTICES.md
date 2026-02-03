@@ -53,13 +53,13 @@ pip install mtp
 1. **注册工具**：
 ```bash
 # 添加 GitHub MCP 服务器
-mtp add github --env GITHUB_TOKEN=your_token
+mtp add mcp github --env GITHUB_TOKEN=your_token
 
 # 添加 OpenAPI
-mtp add myapi --openapi https://api.example.com/openapi.json
+mtp add openapi myapi https://api.example.com/openapi.json
 
 # 添加命令行工具
-mtp add curl --cmd curl
+mtp add cmd curl curl
 ```
 
 2. **创建 AI Agent**（只需 7 行代码）：
@@ -336,10 +336,10 @@ def health_check():
 
 ```python
 # ❌ 错误
-mtp add github --env GITHUB_TOKEN=ghp_xxxxx
+mtp add mcp github --env GITHUB_TOKEN=ghp_xxxxx
 
 # ✅ 正确
-mtp add github --env GITHUB_TOKEN=${GITHUB_TOKEN}
+mtp add mcp github --env GITHUB_TOKEN=${GITHUB_TOKEN}
 ```
 
 **使用 .env 文件**：

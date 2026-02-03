@@ -3,7 +3,6 @@ MTP core runtime and doc helpers.
 
 Use Instance.exec to run Python in a persistent context. Assign the final value
 to `result` to return structured data. The context persists per instance.
-When using API/MCP python_exec, reuse the same instance_id to share state across calls.
 Use notebook_path to persist outputs to an .ipynb file.
 
 How to read this doc (for AI):
@@ -27,8 +26,7 @@ Execute Python code and return stdout/stderr/result.
 
 code = "x = 1\nresult = x + 1"
 ```python
-def exec(self, code: 'str', timeout: 'int' = 30, notebook_path: 'Optional' = None, instance_id: 'Optional' = None) ->
-'BlockingOutput'
+def exec(self, code: 'str', notebook_path: 'Optional[str]' = None) -> 'BlockingOutput'
 ```
 
 Infra examples (all executed via python_exec; code runs inside python_exec):
@@ -105,7 +103,7 @@ from .docgen import (
     ToolModel,
     ToolsetModel,
     DocGenerator,
-    help_doc,
+    doc,
     gendoc,
     render_sections,
     register_generator,
@@ -127,7 +125,7 @@ __all__ = [
     "Registry",
     "ToolModel",
     "ToolsetModel",
-    "help_doc",
+    "doc",
     "gendoc",
     "render_sections",
     "list_namespaces",

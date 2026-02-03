@@ -50,22 +50,29 @@ def _lock_for(key: str) -> threading.Lock:
     return _heap_locks[key]
 
 
-def _mtp_help(obj: Any = None) -> str:
-    from mtp.core.docgen import help_doc
+def _mtp_doc(
+    namespace: str | None = None,
+    toolset: str | None = None,
+    tool: str | None = None,
+) -> str:
+    """Get documentation for MTP tools.
 
-    if obj is None:
-        return help_doc()
-    if isinstance(obj, str):
-        return help_doc(obj)
-    man = getattr(obj, "man", None)
-    if callable(man):
-        return man()
-    try:
-        import pydoc
+    Args:
+        namespace: Namespace name (e.g., 'mtp', 'github')
+        toolset: Toolset name within namespace
+        tool: Tool name within toolset
 
-        return pydoc.render_doc(obj)
-    except Exception:
-        return inspect.getdoc(obj) or repr(obj)
+    Returns:
+        Formatted documentation string
+
+    Examples:
+        doc()                    # All tools
+        doc('mtp')              # MTP namespace
+        doc('mtp', 'runtime')   # MTP runtime toolset
+        doc(tool='python_exec') # Specific tool
+    """
+    from mtp.core.docgen import doc
+    return doc(namespace=namespace, toolset=toolset, tool=tool)
 
 
 def _track_lock(key: str) -> None:
@@ -140,7 +147,7 @@ class Instance(BaseModel):
         super().__init__(**data)
         if "heap" not in data or data.get("heap") is None:
             self.heap = _global_heap
-        self.register_builtin("help", _mtp_help)
+        self.register_builtin("doc", _mtp_doc)
         cwd = str(Path.cwd())
         if cwd not in sys.path:
             sys.path.insert(0, cwd)

@@ -41,7 +41,7 @@ pip install mtp
 
 ```bash
 # 添加工具
-mtp add playwright
+mtp add mcp playwright
 
 # 配置 MCP 服务器
 claude mcp add --transport stdio mtp -- 'mtp mcp'
@@ -100,13 +100,13 @@ MCPAdapter(aggregate=True).serve_stdio()
 
 ```bash
 # 添加 MCP 服务器
-mtp add github --env GITHUB_TOKEN=$GITHUB_TOKEN
+mtp add mcp github --env GITHUB_TOKEN=$GITHUB_TOKEN
 
 # 添加 OpenAPI
-mtp add myapi --openapi https://api.example.com/openapi.json
+mtp add openapi myapi https://api.example.com/openapi.json
 
 # 添加命令行工具
-mtp add curl --cmd curl
+mtp add cmd curl curl
 
 # 列出所有工具
 mtp list

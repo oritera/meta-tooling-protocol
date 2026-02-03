@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -129,12 +129,31 @@ def _split_doc_path(
     return namespace, toolset, tool
 
 
-def help_doc(
+def doc(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
     infra: InfraManager | None = None,
+    full: bool = False,
 ) -> str:
+    """Get documentation for MTP tools.
+
+    Args:
+        namespace: Namespace name (e.g., 'mtp', 'github')
+        toolset: Toolset name within namespace
+        tool: Tool name within toolset
+        infra: InfraManager instance (optional)
+        full: Include full documentation with runtime prompt
+
+    Returns:
+        Formatted documentation string
+
+    Examples:
+        doc()                    # All tools
+        doc('mtp')              # MTP namespace
+        doc('mtp', 'runtime')   # MTP runtime toolset
+        doc(tool='python_exec') # Specific tool
+    """
     infra = infra or load_infra()
     _load_infra(infra)
     if toolset is None and tool is None and isinstance(namespace, str) and "." in namespace:
@@ -143,11 +162,11 @@ def help_doc(
         if tool is None and toolset is not None:
             tool = toolset
             toolset = None
-        return combined_docs(infra, tool=tool)
+        return combined_docs(infra, tool=tool, full=full)
     if _is_manual_namespace(namespace):
-        return manual_docs(namespace, toolset, tool)
+        return manual_docs(namespace, toolset, tool, full=full)
     if _is_mcp_namespace(namespace, infra):
-        return mcp_docs(namespace, toolset, tool, infra=infra)
+        return mcp_docs(namespace, toolset, tool, infra=infra, full=full)
     if namespace not in openapi_list_namespaces(infra):
         return f"Unknown namespace: {namespace}"
     return openapi_docs(namespace, toolset, tool, infra=infra)
@@ -224,7 +243,7 @@ class InfraToolDoc(BaseModel):
     toolset: str | None = None
 
 
-InfraEntry = tuple[str, str, str | None, list[InfraToolDoc]]
+InfraEntry = tuple[str, str, str | None, list[ToolModel | InfraToolDoc]]
 
 
 def iter_registered_tools(infra: InfraManager | None = None):
@@ -362,7 +381,7 @@ def tool(name: str | None = None, desc: str | None = None):
             module = _sys.modules[func.__module__]
             namespace_name = getattr(module, "__namespace__", None)
             if not namespace_name:
-                namespace_name = "default"
+                namespace_name = "mtp"
                 module.__namespace__ = namespace_name
                 registry.register_namespace(namespace_name, module)
                 module.man = lambda: registry.get_namespace(namespace_name).man()
@@ -409,6 +428,9 @@ def toolset(name: str | None = None):
         cls.__tools__ = tools
         cls.__docmodel__ = DocModel.from_docstring(cls.__doc__ or "", toolset_name)
 
+        if toolset_name != cls.__name__:
+            registry.remove_toolset(ns, cls.__name__)
+
         registry.register_toolset(ns, toolset_name, cls)
         for t in tools:
             registry.register_tool(ns, toolset_name, getattr(cls, t).__tool_name__, getattr(cls, t))
@@ -438,6 +460,7 @@ def manual_docs(
     namespace_name: str | None = None,
     toolset_name: str | None = None,
     tool_name: str | None = None,
+    full: bool = False,
 ) -> str:
     _load_infra()
     if namespace_name and toolset_name and tool_name:
@@ -481,22 +504,128 @@ def _append_toolset_docs(lines: list[str], toolset: ToolsetModel) -> None:
         _append_tool_doc(lines, tool)
 
 
-def _tool_filter_match(tool_filter: str, tool: Any) -> bool:
-    name = getattr(tool, "name", None)
-    toolset = getattr(tool, "toolset", None)
+def _tool_filter_match(tool_filter: str, tool: ToolModel | InfraToolDoc) -> bool:
+    """Check if a tool matches the given filter string.
+
+    Args:
+        tool_filter: Filter string (tool name or toolset.tool pattern)
+        tool: Tool object to check (ToolModel or InfraToolDoc)
+
+    Returns:
+        True if the tool matches the filter, False otherwise
+    """
+    name = tool.name
+    toolset = tool.toolset or ""
+
+    # Direct name match
     if name == tool_filter:
         return True
+
+    # Match toolset.name pattern
     if toolset and name and tool_filter in {toolset, f"{toolset}.{name}"}:
         return True
-    if isinstance(name, str) and "." in name and name.split(".")[-1] == tool_filter:
+
+    # Match the last part of a dotted name
+    if "." in name and name.split(".")[-1] == tool_filter:
         return True
+
     return False
 
 
-def combined_docs(infra: InfraManager | None = None, tool: str | None = None) -> str:
+def _get_infra_tools(namespace: str) -> list[ToolModel]:
+    """Get all tools for a namespace from registry."""
+    ns_model = registry.get_namespace(namespace)
+    if not ns_model:
+        return []
+    tools: list[ToolModel] = []
+    for toolset in sorted(ns_model.toolsets.values(), key=lambda item: item.name):
+        for tool_item in sorted(toolset.tools.values(), key=lambda item: item.name):
+            tools.append(tool_item)
+    for tool_item in sorted(ns_model.tools.values(), key=lambda item: item.name):
+        tools.append(tool_item)
+    return tools
+
+
+def _tool_to_json_schema(tool: ToolModel) -> dict[str, Any]:
+    """Convert ToolModel to JSON schema format for MCP/function calls."""
+    import inspect
+    from typing import get_type_hints
+
+    schema: dict[str, Any] = {
+        "name": tool.name,
+        "description": tool.docmodel.description or tool.name,
+    }
+
+    # Try to extract parameter schema from function signature
+    try:
+        sig = inspect.signature(tool.func)
+        type_hints = get_type_hints(tool.func) if hasattr(tool.func, "__annotations__") else {}
+
+        properties: dict[str, Any] = {}
+        required: list[str] = []
+
+        for param_name, param in sig.parameters.items():
+            if param_name in {"self", "cls"}:
+                continue
+
+            param_schema: dict[str, Any] = {}
+
+            # Get type from type hints
+            if param_name in type_hints:
+                param_type = type_hints[param_name]
+                type_name = getattr(param_type, "__name__", str(param_type))
+
+                # Map Python types to JSON schema types
+                type_mapping = {
+                    "int": "integer",
+                    "float": "number",
+                    "str": "string",
+                    "bool": "boolean",
+                    "list": "array",
+                    "dict": "object",
+                }
+                param_schema["type"] = type_mapping.get(type_name, "string")
+            else:
+                param_schema["type"] = "string"
+
+            # Check if parameter is required
+            if param.default == inspect.Parameter.empty:
+                required.append(param_name)
+            else:
+                param_schema["default"] = param.default
+
+            properties[param_name] = param_schema
+
+        if properties:
+            schema["parameters"] = {
+                "type": "object",
+                "properties": properties,
+            }
+            if required:
+                schema["parameters"]["required"] = required
+    except Exception:
+        # If we can't extract schema, just include basic info
+        pass
+
+    return schema
+
+
+def combined_docs(infra: InfraManager | None = None, tool: str | None = None, full: bool = False) -> str:
     infra = infra or load_infra()
     _load_infra(infra)
     lines: list[str] = []
+
+    # Add MTP runtime prompt when full mode is enabled
+    if full and tool is None:
+        from pathlib import Path
+        prompt_file = Path(__file__).parent.parent / "runtime" / "prompt.md"
+        if prompt_file.exists():
+            prompt_content = prompt_file.read_text(encoding="utf-8").strip()
+            if prompt_content:
+                lines.append(prompt_content)
+                lines.append("")
+                lines.append("---")
+                lines.append("")
 
     mtp_ns = registry.get_namespace("mtp")
     if mtp_ns:
@@ -510,7 +639,7 @@ def combined_docs(infra: InfraManager | None = None, tool: str | None = None) ->
 
         if tool is None or builtin_tools:
             lines.append("# mtp")
-            if mtp_ns.docmodel.description:
+            if not full and mtp_ns.docmodel.description:
                 lines.append(mtp_ns.docmodel.description)
             lines.append("")
 
@@ -574,46 +703,21 @@ def combined_docs(infra: InfraManager | None = None, tool: str | None = None) ->
 
     for entry in infra.python:
         desc = entry.description or f"path: {entry.path}"
-        tools: list[InfraToolDoc] = []
         module_name = entry.module or name_module(entry.name)
         module = sys.modules.get(module_name)
         ns_name = getattr(module, "__namespace__", module_name) if module else module_name
-        ns_model = registry.get_namespace(ns_name)
-        if ns_model:
-            for toolset in sorted(ns_model.toolsets.values(), key=lambda item: item.name):
-                for tool in sorted(toolset.tools.values(), key=lambda item: item.name):
-                    tools.append(
-                        InfraToolDoc(
-                            name=tool.name,
-                            toolset=toolset.name,
-                            description=tool.docmodel.description,
-                            signature=tool.docmodel.signature,
-                        )
-                    )
-            for tool in sorted(ns_model.tools.values(), key=lambda item: item.name):
-                tools.append(
-                    InfraToolDoc(
-                        name=tool.name,
-                        toolset=entry.name,
-                        description=tool.docmodel.description,
-                        signature=tool.docmodel.signature,
-                    )
-                )
+        tools = _get_infra_tools(ns_name)
         if tool is not None:
             tools = [t for t in tools if _tool_filter_match(tool, t)]
             if not tools and entry.name != tool:
                 continue
         entries.append((entry.name, "python", desc, tools))
 
-    cmd_groups: dict[str, list[InfraToolDoc]] = {}
-    for entry in infra.cmd_entries():
-        namespace = entry.namespace or entry.name
-        toolset = entry.toolset or namespace
-        tool_name = entry.name
-        tools = cmd_groups.setdefault(namespace, [])
-        tools.append(InfraToolDoc(name=tool_name, toolset=toolset, description=entry.description))
-    for namespace, tools in cmd_groups.items():
-        if tool is not None and namespace != tool:
+    # Get CMD namespaces from infra and fetch tools from registry
+    cmd_namespaces = {entry.namespace or entry.name for entry in infra.cmd_entries()}
+    for namespace in sorted(cmd_namespaces):
+        tools = _get_infra_tools(namespace)
+        if tool is not None:
             tools = [t for t in tools if _tool_filter_match(tool, t)]
             if not tools:
                 continue
@@ -700,6 +804,7 @@ def mcp_docs(
     toolset: str | None = None,
     tool: str | None = None,
     infra: InfraManager | None = None,
+    full: bool = False,
 ) -> str:
     infra = infra or load_infra()
     if tool is None and toolset is not None:
