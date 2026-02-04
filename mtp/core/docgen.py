@@ -56,6 +56,7 @@ __all__ = [
     "list_toolsets",
     "list_tools",
     "docs",
+    "help_doc",
 ]
 
 def _resolve_registry(registry_override: Registry | None) -> Registry:
@@ -174,6 +175,25 @@ def doc(
     if namespace not in openapi_list_namespaces(infra):
         return f"Unknown namespace: {namespace}"
     return openapi_docs(namespace, toolset, tool, infra=infra)
+
+
+def help_doc(
+    namespace: str | None = None,
+    toolset: str | None = None,
+    tool: str | None = None,
+    infra: InfraManager | None = None,
+    full: bool = False,
+    registry_override: Registry | None = None,
+) -> str:
+    """Backwards-compatible alias for doc()."""
+    return doc(
+        namespace=namespace,
+        toolset=toolset,
+        tool=tool,
+        infra=infra,
+        full=full,
+        registry_override=registry_override,
+    )
 
 
 def gendoc(infra: InfraManager | None = None) -> str:
@@ -297,12 +317,20 @@ def iter_registered_tools(infra: InfraManager | None = None, registry_override: 
 
 
 
-def namespace(name: str | None = None, *, _registry: Registry = registry):
+def namespace(
+    name: str | None = None,
+    *,
+    _registry: Registry = registry,
+    _caller_module: str | None = None,
+):
     import inspect as _inspect
     import sys as _sys
 
-    frame = _inspect.currentframe().f_back
-    caller_module = frame.f_globals["__name__"]
+    if _caller_module is None:
+        frame = _inspect.currentframe().f_back
+        caller_module = frame.f_globals["__name__"]
+    else:
+        caller_module = _caller_module
     name = name or caller_module.split(".")[-1]
 
     parent_ns = None
@@ -770,7 +798,7 @@ def combined_docs(
     for name, entry_type, desc, tools in sorted(entries, key=lambda item: item[0]):
         lines.append(f"## {name}")
         lines.append(f"type: {entry_type}")
-        lines.append(f"import: from mtp.infra import {name}")
+        lines.append(f"import: from mtp.tools import {name}")
         if desc:
             lines.append(desc)
         lines.append("")

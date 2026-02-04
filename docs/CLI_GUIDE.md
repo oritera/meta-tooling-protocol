@@ -498,7 +498,7 @@ infras:
 cmd infra 会注册为命名空间（namespace），并自动创建同名 toolset：
 
 ```python
-from mtp.infra import scanner
+from mtp.tools import scanner
 
 # 单工具同名时可直接调用
 scanner(args=["--version"])

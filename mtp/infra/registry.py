@@ -192,9 +192,13 @@ class Registry:
         self._namespaces: dict[str, NamespaceModel] = {}
 
     def namespace(self, name: str | None = None):
+        import inspect
+
+        frame = inspect.currentframe().f_back
+        caller_module = frame.f_globals["__name__"]
         from mtp.core import docgen as _docgen
 
-        return _docgen.namespace(name, _registry=self)
+        return _docgen.namespace(name, _registry=self, _caller_module=caller_module)
 
     def tool(self, name: str | None = None, desc: str | None = None):
         from mtp.core import docgen as _docgen

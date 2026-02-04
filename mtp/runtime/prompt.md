@@ -43,37 +43,37 @@ python_exec(code="data['items'].append('second')\nresult = data")
 **Access Infra Tools:**
 ```python
 python_exec(code='''
-from mtp.infra import mytools
+from mtp.tools import mytools
 result = mytools.math.add(a=1, b=2)
 ''')
 ```
 
 ## Infra Tools
 
-All registered tools are available via `from mtp.infra import <name>`:
+All registered tools are available via `from mtp.tools import <name>`:
 
 ### Cmd Tools (infra type: cmd)
 ```python
-from mtp.infra import gogo
+from mtp.tools import gogo
 result = gogo(args=["--version"])
 ```
 
 ### MCP Tools (infra type: mcp)
 ```python
-from mtp.infra import github
+from mtp.tools import github
 result = github.list_repos(owner="anthropics")
 ```
 
 ### OpenAPI SDKs (infra type: openapi)
 ```python
-from mtp.infra import myapi
+from mtp.tools import myapi
 # Use help(myapi) to explore generated SDK
 help(myapi)
 ```
 
 ### Python Tools (infra type: python)
 ```python
-from mtp.infra import mytools
+from mtp.tools import mytools
 result = mytools.math.add(a=1, b=2)
 ```
 
@@ -95,7 +95,7 @@ doc('mtp', 'runtime')
 doc(tool='python_exec')
 
 # Explore infra tools
-from mtp.infra import github
+from mtp.tools import github
 help(github)  # Python's built-in help
 dir(github)   # List available methods
 
@@ -202,7 +202,7 @@ else:
 1. **Always assign to `result`** - The final value assigned to `result` is returned
 2. **Leverage persistent context** - Initialize expensive resources once, reuse across calls
 3. **Use heap for cross-instance sharing** - Share state between independent executions via `heap_set`/`heap_get`
-4. **Import infra tools** - All tools are available via `from mtp.infra import <name>`
+4. **Import infra tools** - All tools are available via `from mtp.tools import <name>`
 5. **Explore dynamically** - Use `help()` and `dir()` to discover available tools
 6. **Design for statefulness** - In MCP, structure workflows to benefit from persistent objects
 7. **Avoid re-initialization** - Keep database connections, ML models, and large data structures in memory
