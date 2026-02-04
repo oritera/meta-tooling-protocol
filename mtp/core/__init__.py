@@ -11,7 +11,7 @@ How to read this doc (for AI):
 - `infra` lists registered external tools (cmd/python/mcp/sdk) by infra name.
 - Use the tool names exactly as listed in each section.
 - For python execution, call mtp.runtime.python_exec (MCP) or POST /mtp/python_exec (API).
-- For infra tools, import from `mtp.infra` and pass arguments via keyword args.
+- For infra tools, import from `mtp.tools` and pass arguments via keyword args.
 - By default, imports resolve from ~/.mtp/infra.yaml; set MTP_INFRA to use a local infra.yaml.
 - Set MTP_REGISTER_RUNTIME_TOOLS=1 to register mtp.runtime tools.
 - Progressive discovery: use `help(tool_name)` to see detailed docs, `dir(tool_name)` to list methods.
@@ -33,21 +33,21 @@ Infra examples (all executed via python_exec; code runs inside python_exec):
 
 Cmd tool (infra type: cmd):
 ```python
-from mtp.infra import gogo
+from mtp.tools import gogo
 
 result = gogo(args=["--version"])
 ```
 
 MCP tool (infra type: mcp):
 ```python
-from mtp.infra import github
+from mtp.tools import github
 
 result = github.list_repos(owner="anthropics")
 ```
 
 OpenAPI SDK (infra type: openapi):
 ```python
-from mtp.infra import myapi
+from mtp.tools import myapi
 
 # Use help() / dir() to explore generated SDK modules and functions.
 help(myapi)
@@ -55,14 +55,14 @@ help(myapi)
 
 Python tools (infra type: python):
 ```python
-from mtp.infra import mytools
+from mtp.tools import mytools
 
 result = mytools.math.add(a=1, b=2)
 ```
 
 Progressive discovery (explore tools dynamically):
 ```python
-from mtp.infra import github
+from mtp.tools import github
 
 # Discover available methods
 help(github)              # View tool documentation
@@ -149,7 +149,7 @@ __all__ = [
 
 
 def mcp_api_doc() -> str:
-    return "Execute Python code in a persistent runtime. Use `from mtp.infra import <tool>` to access registered tools."
+    return "Execute Python code in a persistent runtime. Use `from mtp.tools import <tool>` to access registered tools."
 
 
 def mtp_doc() -> str:
@@ -221,7 +221,7 @@ def infra_doc(
                                 f"### {tool_entry.name}",
                                 desc,
                                 "```python",
-                                f"from mtp.infra import {entry.name}",
+                                f"from mtp.tools import {entry.name}",
                                 call,
                                 "```",
                             ]
@@ -237,7 +237,7 @@ def infra_doc(
             if not any([namespace, toolset, tool]) or _match(entry.name, None, entry.name):
                 desc = entry.description or f"MCP server: {entry.name}"
                 mcp_docs.append(
-                    f"## {entry.name}\n{desc}\n```python\nfrom mtp.infra import {entry.name}\nresult = {entry.name}.tool_name(arg=value)\n```"
+                    f"## {entry.name}\n{desc}\n```python\nfrom mtp.tools import {entry.name}\nresult = {entry.name}.tool_name(arg=value)\n```"
                 )
         if mcp_docs:
             sections.append("# MCP Tools\n\n" + "\n\n".join(mcp_docs))

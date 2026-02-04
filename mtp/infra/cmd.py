@@ -21,7 +21,7 @@ __all__ = ["load_cmds"]
 # MTP cmd tools directory
 MTP_CMD_DIR = MTP_ROOT / "infra" / "cmd"
 
-_loaded: set[tuple[str, str, str]] = set()
+_loaded: dict[object, set[tuple[str, str, str]]] = {}
 
 
 def _split_cmd(command: str) -> tuple[str, list[str]]:
@@ -119,18 +119,20 @@ def load_cmds(infra: InfraManager | None = None, *, registry: Registry | None = 
     from mtp.core.docgen import register_namespace, register_tool, register_toolset
 
     registered: list[str] = []
+    registry_key: object = id(registry) if registry is not None else "default"
+    loaded = _loaded.setdefault(registry_key, set())
     for entry in infra.cmd_entries():
         tool_fn = _run_cmd(entry)
         namespace = entry.namespace or entry.name
         toolset = entry.toolset or namespace
         tool_name = entry.name
         key = (namespace, toolset, tool_name)
-        if key in _loaded:
+        if key in loaded:
             registered.append(tool_name)
             continue
         register_namespace(namespace, sys.modules[__name__], registry_override=registry)
         register_toolset(namespace, toolset, registry_override=registry)
         register_tool(namespace, toolset, tool_name, tool_fn, registry_override=registry)
-        _loaded.add(key)
+        loaded.add(key)
         registered.append(tool_name)
     return registered
