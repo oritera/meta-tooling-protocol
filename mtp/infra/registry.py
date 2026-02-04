@@ -257,7 +257,7 @@ class Registry:
         module = sys.modules.get(func.__module__)
         namespace_name = namespace or (getattr(module, "__namespace__", None) if module else None)
         if not namespace_name:
-            namespace_name = (func.__module__ or "mtp").split(".")[-1]
+            namespace_name = "mtp"
             if module:
                 module.__namespace__ = namespace_name
 

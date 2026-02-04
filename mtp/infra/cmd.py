@@ -12,7 +12,7 @@ import os
 import subprocess
 from typing import Any
 
-from .registry import CmdToolEntry, InfraManager, load_infra, MTP_ROOT
+from .registry import CmdToolEntry, InfraManager, Registry, load_infra, MTP_ROOT
 from mtp.core.utils import split_cmd as _split_cmd_base
 import sys
 
@@ -114,7 +114,7 @@ def _run_cmd(entry: CmdToolEntry):
     return run
 
 
-def load_cmds(infra: InfraManager | None = None) -> list[str]:
+def load_cmds(infra: InfraManager | None = None, *, registry: Registry | None = None) -> list[str]:
     infra = infra or load_infra()
     from mtp.core.docgen import register_namespace, register_tool, register_toolset
 
@@ -128,9 +128,9 @@ def load_cmds(infra: InfraManager | None = None) -> list[str]:
         if key in _loaded:
             registered.append(tool_name)
             continue
-        register_namespace(namespace, sys.modules[__name__])
-        register_toolset(namespace, toolset)
-        register_tool(namespace, toolset, tool_name, tool_fn)
+        register_namespace(namespace, sys.modules[__name__], registry_override=registry)
+        register_toolset(namespace, toolset, registry_override=registry)
+        register_tool(namespace, toolset, tool_name, tool_fn, registry_override=registry)
         _loaded.add(key)
         registered.append(tool_name)
     return registered

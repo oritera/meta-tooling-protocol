@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Optional
 
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.infra.registry import Registry
 from mtp.core.utils import exec_blocking
 from .help import exec_description
 
@@ -31,15 +32,18 @@ class APIAdapter:
     def __init__(
         self,
         instance: Optional[Instance] = None,
+        *,
+        registry: Registry | None = None,
     ) -> None:
         self._instances: dict[str, Instance] = {}
         if instance is not None:
             self._instances["default"] = instance
+        self._registry = registry
 
     def app(self, *, path: str = ""):
         from fastapi import FastAPI
 
-        app = FastAPI(title="mtp", description=exec_description())
+        app = FastAPI(title="mtp", description=exec_description(registry=self._registry))
 
         def _get_instance(instance_id: str, *, notebook_path: Optional[str] = None) -> Instance:
             instance = self._instances.get(instance_id)
@@ -54,7 +58,7 @@ class APIAdapter:
             f"{path}/python_exec",
             response_model=BlockingOutput,
             operation_id="python_exec",
-            description=exec_description(),
+            description=exec_description(registry=self._registry),
             responses={
                 200: {
                     "description": "Successful Response",
