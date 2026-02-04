@@ -40,7 +40,7 @@ env/
 *.swo
 *~
 
-# AI / tooling
+# AI / mtp
 .claude/
 .intent/
 

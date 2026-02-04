@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
-from typing import Any, Annotated, Literal, Union, cast
+from typing import Any, Annotated, Callable, Literal, Union, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import yaml
@@ -191,6 +191,21 @@ class Registry:
     def __init__(self) -> None:
         self._namespaces: dict[str, NamespaceModel] = {}
 
+    def namespace(self, name: str | None = None):
+        from mtp.core import docgen as _docgen
+
+        return _docgen.namespace(name, _registry=self)
+
+    def tool(self, name: str | None = None, desc: str | None = None):
+        from mtp.core import docgen as _docgen
+
+        return _docgen.tool(name, desc, _registry=self)
+
+    def toolset(self, name: str | None = None):
+        from mtp.core import docgen as _docgen
+
+        return _docgen.toolset(name, _registry=self)
+
     def register_namespace(self, name: str, obj: Any) -> None:
         if name in self._namespaces:
             return
@@ -207,6 +222,9 @@ class Registry:
         )
 
     def register_tool(self, namespace_name: str, toolset_name: str, name: str, func: Any) -> None:
+        self._register_tool_explicit(namespace_name, toolset_name, name, func)
+
+    def _register_tool_explicit(self, namespace_name: str, toolset_name: str, name: str, func: Any) -> None:
         self.register_namespace(namespace_name, None)
         if toolset_name not in self._namespaces[namespace_name].toolsets:
             self.register_toolset(namespace_name, toolset_name, None)
@@ -218,6 +236,36 @@ class Registry:
             func=func,
             docmodel=docmodel
         )
+
+    def register_function(
+        self,
+        func: Callable[..., Any],
+        *,
+        name: str | None = None,
+        namespace: str | None = None,
+        toolset: str | None = None,
+        desc: str | None = None,
+    ) -> None:
+        import sys
+
+        tool_name = name or getattr(func, "__tool_name__", None) or func.__name__
+        docmodel = getattr(func, "__docmodel__", None)
+        if docmodel is None:
+            docmodel = DocModel(description=desc) if desc else DocModel.from_function(func)
+            func.__docmodel__ = docmodel
+
+        module = sys.modules.get(func.__module__)
+        namespace_name = namespace or (getattr(module, "__namespace__", None) if module else None)
+        if not namespace_name:
+            namespace_name = (func.__module__ or "mtp").split(".")[-1]
+            if module:
+                module.__namespace__ = namespace_name
+
+        if toolset:
+            self.register_toolset(namespace_name, toolset, None)
+            self._register_tool_explicit(namespace_name, toolset, tool_name, func)
+        else:
+            self.register_namespace_tool(namespace_name, tool_name, func)
 
     def register_namespace_tool(self, namespace_name: str, name: str, func: Any) -> None:
         self.register_namespace(namespace_name, None)
