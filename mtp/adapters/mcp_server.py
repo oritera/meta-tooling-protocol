@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 from mtp.core.docgen import DocModel, iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
-from mtp.infra.registry import load_infra
+from mtp.infra.registry import Registry, load_infra
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.core.utils import exec_blocking_with_instance, resolve_instance
 from .help import tool_descriptions
@@ -31,6 +31,7 @@ class MCPAdapter:
         toolset: str | None = None,
         tool: str | None = None,
         infra_path: Optional[Path] = None,
+        registry: Registry | None = None,
     ) -> None:
         self._instance = resolve_instance(instance, use_context=True)
         self._name = name
@@ -39,6 +40,7 @@ class MCPAdapter:
         self._toolset = toolset
         self._tool = tool
         self._infra_path = infra_path
+        self._registry = registry
 
     def server_http(self, *, path: str = ""):
         fastmcp = self._resolve_fastmcp()
@@ -96,7 +98,7 @@ class MCPAdapter:
             tool = server.tool
         except AttributeError as exc:
             raise RuntimeError("FastMCP server does not support tool registration") from exc
-        descriptions = tool_descriptions()
+        descriptions = tool_descriptions(registry=self._registry)
         registered: set[str] = set()
 
         def python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
@@ -120,7 +122,7 @@ class MCPAdapter:
         tool = server.tool
         toolset_instances: dict[type, object] = {}
         infra_registry = load_infra(self._infra_path)
-        for entry in iter_registered_tools(infra=infra_registry):
+        for entry in iter_registered_tools(infra=infra_registry, registry_override=self._registry):
             if not self._match(entry.namespace, entry.toolset, entry.name):
                 continue
             tool_name = self._qualified_tool_name(entry.namespace, entry.toolset, entry.name)

@@ -15,9 +15,9 @@ __all__ = [
 ]
 
 
-def tool_descriptions() -> dict[str, str]:
+def tool_descriptions(*, registry: "Registry | None" = None) -> dict[str, str]:
     return {
-        "python_exec": exec_description(),
+        "python_exec": exec_description(registry=registry),
     }
 
 
@@ -26,6 +26,7 @@ def exec_description(
     toolset: str | None = None,
     tool: str | None = None,
     infra_path: Optional[Path] = None,
+    registry: "Registry | None" = None,
 ) -> str:
     """Generate description for tool registration (used as tool.__doc__)."""
-    return exec_doc(namespace, toolset, tool, infra_path)
+    return exec_doc(namespace, toolset, tool, infra_path, registry=registry)

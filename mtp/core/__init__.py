@@ -255,15 +255,28 @@ def exec_doc(
     toolset: str | None = None,
     tool: str | None = None,
     infra_path: Path | None = None,
+    registry: Registry | None = None,
 ) -> str:
-    return render_sections(
+    sections: list[tuple[str, str]] = [
+        ("MCP/API", mcp_api_doc()),
+        ("Infra", infra_doc(namespace, toolset, tool, infra_path)),
+    ]
+    if registry is not None:
+        manual_docs = docs(
+            namespace=namespace,
+            toolset=toolset,
+            tool=tool,
+            generator="manual",
+            registry_override=registry,
+        ).strip()
+        sections.append(("Manual", manual_docs))
+    sections.extend(
         [
-            ("MCP/API", mcp_api_doc()),
-            ("Infra", infra_doc(namespace, toolset, tool, infra_path)),
             ("MTP", mtp_doc()),
             ("Runtime", runtime_doc()),
         ]
     )
+    return render_sections(sections)
 
 
 def register_runtime_tools() -> None:

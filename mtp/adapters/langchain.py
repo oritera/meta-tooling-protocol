@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Optional
 
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.infra.registry import Registry
 from mtp.core.utils import exec_blocking
 from .help import exec_description, tool_descriptions
 
@@ -31,8 +32,11 @@ class LangchainAdapter:
     def __init__(
         self,
         instance: Optional[Instance] = None,
+        *,
+        registry: Registry | None = None,
     ) -> None:
         self._instance = instance
+        self._registry = registry
 
     def tool(
         self,
@@ -55,6 +59,6 @@ class LangchainAdapter:
         return StructuredTool.from_function(
             func=_tool,
             name=name,
-            description=f"{tool_descriptions().get('python_exec', description)}\n\n{exec_description()}",
+            description=f"{tool_descriptions(registry=self._registry).get('python_exec', description)}\n\n{exec_description(registry=self._registry)}",
             args_schema=BlockingInput,
         )
