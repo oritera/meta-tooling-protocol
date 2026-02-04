@@ -69,8 +69,6 @@ def _chdir(path: Path):
 def _mtp_root(root: Path):
     import mtp.infra.registry as registry
     import mtp.core.mtp_registry as mtp_registry
-    import mtp.cli.app as app
-
     with (
         patch.object(registry, "MTP_ROOT", root),
         patch.object(registry, "REGISTRY_PATH_DEFAULT", root / "infra.yaml"),
@@ -78,7 +76,6 @@ def _mtp_root(root: Path):
         patch.object(mtp_registry, "MTP_REGISTRY_ROOT", root / "registry"),
         patch.object(mtp_registry, "MTP_REGISTRIES_PATH", root / "registries.yaml"),
         patch.object(mtp_registry, "MTP_INFRA_ROOT", root / "infra"),
-        patch.object(app, "MTP_ROOT", root),
     ):
         yield
 
@@ -114,11 +111,13 @@ class RegistryFlowTests(TestCase):
                 add_registry(str(bare_repo))
                 with _chdir(project):
                     cli_app.install(
-                        infra_arg=None,
-                        infra=None,
+                        name=None,
+                        infra=infra_path,
+                        use_global=False,
                         skip_openapi=True,
                         skip_mcp=True,
                         skip_deps=True,
+                        force=False,
                     )
 
                 updated = load_infra(infra_path)
@@ -147,31 +146,14 @@ class RegistryFlowTests(TestCase):
             with _mtp_root(mtp_root):
                 add_registry(str(bare_repo))
                 with _chdir(project):
-                    with patch.object(cli_app, "_add_mcp", side_effect=AssertionError("mcp called")):
-                        cli_app.add(
-                            target=namespace,
-                            python_path=None,
-                            openapi_source=None,
-                            cmd_value=None,
-                            api_type=None,
-                            client_config=None,
-                            auth_header_name=None,
-                            auth_prefix=None,
-                            name=None,
-                            server=None,
-                            version="latest",
-                            transport=None,
-                            registry_type=None,
-                            command=None,
-                            arg=None,
-                            env=None,
-                            header=None,
-                            registry_base="https://registry.modelcontextprotocol.io/v0.1",
-                            module=None,
-                            cwd=None,
-                            shell=False,
-                            description=None,
+                    with patch.object(cli_app, "add_mcp_entry", side_effect=AssertionError("mcp called")):
+                        cli_app.install(
+                            name=namespace,
                             infra=infra_path,
+                            use_global=False,
+                            skip_openapi=True,
+                            skip_mcp=True,
+                            skip_deps=True,
                             force=False,
                         )
 
@@ -208,11 +190,13 @@ class RegistryFlowTests(TestCase):
                 add_registry(str(bare_repo))
                 with _chdir(project):
                     cli_app.install(
-                        infra_arg=None,
-                        infra=None,
+                        name=None,
+                        infra=infra_path,
+                        use_global=False,
                         skip_openapi=True,
                         skip_mcp=True,
                         skip_deps=True,
+                        force=False,
                     )
 
                     local_dir = local_infra_dir(namespace)
@@ -289,30 +273,13 @@ class RegistryFlowTests(TestCase):
 
                 shutil.rmtree(local_dir)
                 with _chdir(project):
-                    cli_app.add(
-                        target=namespace,
-                        python_path=None,
-                        openapi_source=None,
-                        cmd_value=None,
-                        api_type=None,
-                        client_config=None,
-                        auth_header_name=None,
-                        auth_prefix=None,
-                        name=None,
-                        server=None,
-                        version="latest",
-                        transport=None,
-                        registry_type=None,
-                        command=None,
-                        arg=None,
-                        env=None,
-                        header=None,
-                        registry_base="https://registry.modelcontextprotocol.io/v0.1",
-                        module=None,
-                        cwd=None,
-                        shell=False,
-                        description=None,
+                    cli_app.install(
+                        name=namespace,
                         infra=infra_path,
+                        use_global=False,
+                        skip_openapi=True,
+                        skip_mcp=True,
+                        skip_deps=True,
                         force=False,
                     )
 
