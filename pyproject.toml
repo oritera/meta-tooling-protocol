@@ -5,7 +5,7 @@ description = "Lightweight Python runtime for Meta Tooling Protocol (MTP)"
 authors = [{name = "APG Team"}]
 readme = "README.md"
 license = {text = "MIT"}
-keywords = ["mtp", "tooling", "mcp", "openapi", "sdk"]
+keywords = ["mtp", "mcp", "openapi", "sdk"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
