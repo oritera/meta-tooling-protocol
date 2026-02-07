@@ -67,7 +67,8 @@ def _chdir(path: Path):
 
 @contextmanager
 def _mtp_root(root: Path):
-    import mtp.infra.registry as registry
+    import importlib
+    registry = importlib.import_module("mtp.infra.registry")
     import mtp.core.mtp_registry as mtp_registry
     with (
         patch.object(registry, "MTP_ROOT", root),

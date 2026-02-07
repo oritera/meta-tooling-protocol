@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import types
 
-from mtp.infra.registry import InfraManager, PythonInfra, load_infra
+from mtp.infra.registry import InfraManager, PythonInfra, Registry, load_infra
 
 __all__ = [
     "load_tools",
@@ -99,27 +99,44 @@ def _ensure_parent_packages(module_name: str) -> None:
         sys.modules[pkg_name] = pkg
 
 
-def load_tools(infra: InfraManager | None = None) -> list[str]:
+def load_tools(
+    infra: InfraManager | None = None,
+    *,
+    registry: Registry | None = None,
+) -> list[str]:
     infra = infra or load_infra()
     loaded: list[str] = []
-    for entry in infra.python:
-        path = resolve_path(entry.path)
-        if not path.exists():
-            continue
-        if path.is_dir():
-            init_path = path / "__init__.py"
-            if not init_path.exists():
+
+    # When a custom registry is provided, temporarily swap the global so that
+    # @tool / @namespace decorators executed during module import register into
+    # the correct registry.
+    if registry is not None:
+        from mtp.infra import use_registry, get_registry
+        prev = get_registry()
+        use_registry(registry)
+    try:
+        for entry in infra.python:
+            path = resolve_path(entry.path)
+            if not path.exists():
                 continue
-            path = init_path
-        if path.suffix.lower() != ".py":
-            continue
-        module_name = _module_name(entry)
-        if module_name in sys.modules:
+            if path.is_dir():
+                init_path = path / "__init__.py"
+                if not init_path.exists():
+                    continue
+                path = init_path
+            if path.suffix.lower() != ".py":
+                continue
+            module_name = _module_name(entry)
+            if module_name in sys.modules:
+                loaded.append(module_name)
+                continue
+            try:
+                import_module(path, module_name, namespace_name=entry.name)
+            except Exception:
+                continue
             loaded.append(module_name)
-            continue
-        try:
-            import_module(path, module_name, namespace_name=entry.name)
-        except Exception:
-            continue
-        loaded.append(module_name)
+    finally:
+        if registry is not None:
+            use_registry(prev)
+
     return loaded

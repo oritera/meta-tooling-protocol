@@ -1,0 +1,7 @@
+{
+  "name": "mtp",
+  "version": "0.1.2",
+  "description": "Meta Tooling Protocol - unified Python runtime with persistent state, infra tool access, and progressive discovery",
+  "author": "MTP",
+  "homepage": "https://github.com/anthropics/mtp"
+}
