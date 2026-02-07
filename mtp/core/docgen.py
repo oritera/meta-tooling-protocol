@@ -96,7 +96,7 @@ def _is_mcp_namespace(name: str, infra: InfraManager | None = None) -> bool:
 
 
 def _load_infra(infra: InfraManager | None = None, registry_override: Registry | None = None) -> None:
-    load_tools(infra)
+    load_tools(infra, registry=registry_override)
     from mtp.infra import cmd as cmd_infra
 
     cmd_infra.load_cmds(infra, registry=registry_override)
