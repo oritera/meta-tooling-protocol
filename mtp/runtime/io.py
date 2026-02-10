@@ -4,10 +4,10 @@ I/O models for MTP runtime.
 
 from __future__ import annotations
 
-from typing import Optional, List
+from typing import Any, Optional, List
 import traceback
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "BlockingInput",
@@ -103,6 +103,7 @@ class BlockingOutput(BaseModel):
     """Tool output."""
 
     model_config = ConfigDict(
+        arbitrary_types_allowed=True,
         json_schema_extra={
             "examples": [
                 {
@@ -112,12 +113,12 @@ class BlockingOutput(BaseModel):
                     "traceback": None,
                 }
             ]
-        }
+        },
     )
 
     stdout: str = Field(default="", description="Captured stdout")
     stderr: str = Field(default="", description="Captured stderr")
-    result: Optional[JsonValue] = Field(
+    result: Optional[Any] = Field(
         default=None,
         description="Value of result variable",
     )
