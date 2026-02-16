@@ -103,9 +103,21 @@ class _McpProxy:
         return _tool
 
 
+def _builtin_tools_enabled() -> bool:
+    import os
+    value = os.getenv("MTP_REGISTER_BUILTIN_TOOLS", "0").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
 def __getattr__(name: str):
     if name.startswith("_"):
         raise AttributeError(name)
+
+    # Check builtin tools first (flat functions), gated by env var.
+    if _builtin_tools_enabled():
+        from mtp.tools.builtins import BUILTIN_TOOLS
+        if name in BUILTIN_TOOLS:
+            return BUILTIN_TOOLS[name]
 
     registry = get_registry()
     ns_model = registry.get_namespace(name)
@@ -170,6 +182,9 @@ def __dir__():
     registry = get_registry()
     infra_manager = get_infra()
     names = set(registry.list_namespaces())
+    if _builtin_tools_enabled():
+        from mtp.tools.builtins import BUILTIN_TOOLS
+        names.update(BUILTIN_TOOLS.keys())
     names.update({entry.name for entry in infra_manager.python + infra_manager.mcps + infra_manager.sdks})
     for entry in infra_manager.cmd_entries():
         names.add(entry.namespace)
