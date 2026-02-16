@@ -145,6 +145,7 @@ __all__ = [
     "infra_doc",
     "exec_doc",
     "register_runtime_tools",
+    "register_builtin_tools",
 ]
 
 
@@ -290,5 +291,19 @@ def _runtime_tools_enabled() -> bool:
     return value not in {"0", "false", "no", "off"}
 
 
+def register_builtin_tools() -> None:
+    from mtp.tools.builtins import register_builtin_tools as _register
+
+    _register()
+
+
+def _builtin_tools_enabled() -> bool:
+    value = os.getenv("MTP_REGISTER_BUILTIN_TOOLS", "0").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
 if _runtime_tools_enabled():
     register_runtime_tools()
+
+if _builtin_tools_enabled():
+    register_builtin_tools()
