@@ -26,7 +26,7 @@ from mtp.infra.registry import (
     OpenApiInfra,
     load_infra,
 )
-from .python_tools import load_tools, name_module
+from .python_tools import name_module
 from .mcp_client import list_tools_sync
 from .utils import find_openapi_spec_file
 
@@ -90,25 +90,25 @@ def _is_manual_namespace(name: str, registry_override: Registry | None = None) -
     return _resolve_registry(registry_override).get_namespace(name) is not None
 
 
-def _is_mcp_namespace(name: str, infra: InfraManager | None = None) -> bool:
+def _is_mcp_namespace(name: str, infra: InfraManager | None = None, registry_override: Registry | None = None) -> bool:
+    resolved = _resolve_registry(registry_override)
+    if resolved.get_mcp_entry(name) is not None:
+        return True
     infra = infra or load_infra()
     return name in mcp_list_namespaces(infra)
 
 
 def _load_infra(infra: InfraManager | None = None, registry_override: Registry | None = None) -> None:
-    load_tools(infra, registry=registry_override)
-    from mtp.infra import cmd as cmd_infra
+    from mtp.core.loader import load_all
 
-    cmd_infra.load_cmds(infra, registry=registry_override)
+    load_all(infra, registry=registry_override)
 
 
 def _all_namespaces(infra: InfraManager | None = None, registry_override: Registry | None = None) -> list[str]:
     infra = infra or load_infra()
     _load_infra(infra, registry_override)
-    manual_namespaces = _resolve_registry(registry_override).list_namespaces()
-    infra_namespaces = openapi_list_namespaces(infra)
-    mcp_namespaces = mcp_list_namespaces(infra)
-    return sorted(set(manual_namespaces + infra_namespaces + mcp_namespaces))
+    resolved = _resolve_registry(registry_override)
+    return resolved.list_all_namespaces()
 
 
 def _split_doc_path(
@@ -729,7 +729,13 @@ def combined_docs(
 
     entries: list[InfraEntry] = []
 
-    for entry in infra.sdks:
+    # Merge SDK entries from infra + registry, deduplicate by name
+    _seen_sdk: set[str] = set()
+    sdk_list = list(infra.sdks) + [e for e in resolved_registry.sdk_entries() if e.name not in {s.name for s in infra.sdks}]
+    for entry in sdk_list:
+        if entry.name in _seen_sdk:
+            continue
+        _seen_sdk.add(entry.name)
         entry_type = entry.type or _infer_sdk_type(entry)
         desc = f"source: {entry.source}"
         tools: list[InfraToolDoc] = []
@@ -743,7 +749,13 @@ def combined_docs(
                 continue
         entries.append((entry.name, entry_type, desc, tools))
 
-    for entry in infra.mcps:
+    # Merge MCP entries from infra + registry, deduplicate by name
+    _seen_mcp: set[str] = set()
+    mcp_list = list(infra.mcps) + [e for e in resolved_registry.mcp_entries() if e.name not in {m.name for m in infra.mcps}]
+    for entry in mcp_list:
+        if entry.name in _seen_mcp:
+            continue
+        _seen_mcp.add(entry.name)
         desc = entry.description or f"transport: {entry.transport}"
         tools: list[InfraToolDoc] = []
         try:

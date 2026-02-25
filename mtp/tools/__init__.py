@@ -12,8 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from mtp.core.python_tools import load_tools, name_module
-from mtp.infra import get_infra, get_registry
+from mtp.infra import get_registry
 
 __all__ = []
 
@@ -47,6 +46,27 @@ class _NamespaceProxy:
     def __init__(self, ns_model):
         self._namespace = ns_model
 
+    def _resolve_default(self):
+        """Return the single callable if namespace has exactly one tool."""
+        ns = self._namespace
+        # Single namespace-level tool
+        if len(ns.tools) == 1 and not ns.toolsets:
+            tool = next(iter(ns.tools.values()))
+            return tool.func
+        # Single toolset with a single tool matching the namespace name
+        if not ns.tools and len(ns.toolsets) == 1:
+            ts = next(iter(ns.toolsets.values()))
+            if len(ts.tools) == 1:
+                tool = next(iter(ts.tools.values()))
+                return tool.func
+        return None
+
+    def __call__(self, *args, **kwargs):
+        default = self._resolve_default()
+        if default is None:
+            raise TypeError(f"Namespace '{self._namespace.name}' is not callable; select a tool.")
+        return default(*args, **kwargs)
+
     def __getattr__(self, name: str):
         tool = self._namespace.tools.get(name)
         if tool is not None:
@@ -59,33 +79,6 @@ class _NamespaceProxy:
     def __dir__(self):
         names = set(self._namespace.tools.keys()) | set(self._namespace.toolsets.keys())
         return sorted(names)
-
-
-class _CmdNamespaceProxy:
-    def __init__(self, entries, cmd_infra):
-        self._tools = {}
-        for entry in entries:
-            tool_name = entry.name
-            tool_fn = cmd_infra._run_cmd(entry)
-            tool_fn.__name__ = str(tool_name)
-            self._tools[str(tool_name)] = tool_fn
-        self._default = None
-        if len(self._tools) == 1:
-            self._default = next(iter(self._tools.values()))
-
-    def __call__(self, *args, **kwargs):
-        if self._default is None:
-            raise TypeError("Cmd namespace is not callable; select a tool.")
-        return self._default(*args, **kwargs)
-
-    def __getattr__(self, name: str):
-        tool = self._tools.get(name)
-        if tool is None:
-            raise AttributeError(name)
-        return tool
-
-    def __dir__(self):
-        return sorted(self._tools.keys())
 
 
 class _McpProxy:
@@ -109,90 +102,88 @@ def _builtin_tools_enabled() -> bool:
     return value not in {"0", "false", "no", "off"}
 
 
+def _infra_file() -> Path | None:
+    import os
+
+    infra_path = os.getenv("MTP_INFRA") or os.getenv("MTP_INFRA_PATH")
+    return Path(infra_path) if infra_path else None
+
+
+def _ensure_loaded() -> None:
+    """Lazy-load infra.yaml into the registry on first access.
+
+    Uses get_infra() to respect the MTP_INFRA env var.
+    The underlying load_tools/load_cmds are individually idempotent.
+    """
+    from mtp.infra import get_infra
+    from mtp.core.loader import load_all
+    load_all(get_infra())
+
+
+def _lookup(name: str, registry):
+    """Try to resolve *name* from the registry. Returns the proxy or None."""
+    # Registry namespace (covers Python + Cmd)
+    ns_model = registry.get_namespace(name)
+    if ns_model:
+        return _NamespaceProxy(ns_model)
+
+    # Registry MCP entry
+    mcp_entry = registry.get_mcp_entry(name)
+    if mcp_entry is not None:
+        from mtp.core.mcp_client import call_tool_sync as _call_tool_sync
+        return _McpProxy(mcp_entry, _call_tool_sync)
+
+    # Registry SDK entry — import the generated SDK module
+    sdk_entry = registry.get_sdk_entry(name)
+    if sdk_entry is not None:
+        infra_file = _infra_file()
+        sdk_root = (infra_file.parent / "sdks") if infra_file else (Path.home() / ".mtp" / "sdks")
+        sdk_project_root = sdk_root / sdk_entry.name
+        if sdk_project_root.exists():
+            sdk_project_path = str(sdk_project_root)
+            if sdk_project_path not in sys.path:
+                sys.path.insert(0, sdk_project_path)
+        sdk_path = str(sdk_root)
+        if sdk_path not in sys.path:
+            sys.path.insert(0, sdk_path)
+        module = importlib.import_module(sdk_entry.name)
+        return module
+
+    return None
+
+
 def __getattr__(name: str):
     if name.startswith("_"):
         raise AttributeError(name)
 
-    # Check builtin tools first (flat functions), gated by env var.
+    # 1. Builtin tools (env-gated)
     if _builtin_tools_enabled():
         from mtp.tools.builtins import BUILTIN_TOOLS
         if name in BUILTIN_TOOLS:
             return BUILTIN_TOOLS[name]
 
     registry = get_registry()
-    ns_model = registry.get_namespace(name)
-    if ns_model:
-        return _NamespaceProxy(ns_model)
 
-    infra_manager = get_infra()
-    cmd_entries = infra_manager.cmd_entries()
-    cmd_module = importlib.import_module("mtp.infra.cmd")
+    # 2. Fast path: check registry (pre-loaded entries)
+    result = _lookup(name, registry)
+    if result is not None:
+        return result
 
-    # Check cmd tools
-    cmd_namespace_entries = [entry for entry in cmd_entries if entry.namespace == name]
-    if cmd_namespace_entries:
-        return _CmdNamespaceProxy(cmd_namespace_entries, cmd_module)
-
-    for entry in cmd_entries:
-        if entry.name == name:
-            tool_fn = cmd_module._run_cmd(entry)
-            tool_fn.__name__ = entry.name
-            return tool_fn
-
-    # Check python tools
-    for entry in infra_manager.python:
-        if entry.name != name:
-            continue
-        load_tools(infra_manager)
-        module_name = entry.module or name_module(entry.name)
-        module = sys.modules.get(module_name)
-        ns_name = getattr(module, "__namespace__", entry.name) if module else entry.name
-        ns_model = registry.get_namespace(ns_name)
-        if ns_model:
-            return _NamespaceProxy(ns_model)
-        if module is not None:
-            return module
-
-    # Check MCP tools
-    for entry in infra_manager.mcps:
-        if entry.name == name:
-            from mtp.core.mcp_client import call_tool_sync as _call_tool_sync
-            return _McpProxy(entry, _call_tool_sync)
-
-    # Check SDK tools
-    for entry in infra_manager.sdks:
-        if entry.name == name:
-            infra_file = _infra_file()
-            sdk_root = (infra_file.parent / "sdks") if infra_file else (Path.home() / ".mtp" / "sdks")
-            sdk_project_root = sdk_root / entry.name
-            if sdk_project_root.exists():
-                sdk_project_path = str(sdk_project_root)
-                if sdk_project_path not in sys.path:
-                    sys.path.insert(0, sdk_project_path)
-            sdk_path = str(sdk_root)
-            if sdk_path not in sys.path:
-                sys.path.insert(0, sdk_path)
-            module = importlib.import_module(entry.name)
-            return module
+    # 3. Lazy-load infra.yaml → Registry and retry
+    _ensure_loaded()
+    registry = get_registry()
+    result = _lookup(name, registry)
+    if result is not None:
+        return result
 
     raise AttributeError(f"Tool '{name}' not found in mtp.tools")
 
 
 def __dir__():
+    _ensure_loaded()
     registry = get_registry()
-    infra_manager = get_infra()
-    names = set(registry.list_namespaces())
+    names = set(registry.list_all_namespaces())
     if _builtin_tools_enabled():
         from mtp.tools.builtins import BUILTIN_TOOLS
         names.update(BUILTIN_TOOLS.keys())
-    names.update({entry.name for entry in infra_manager.python + infra_manager.mcps + infra_manager.sdks})
-    for entry in infra_manager.cmd_entries():
-        names.add(entry.namespace)
     return sorted(names)
-
-
-def _infra_file() -> Path | None:
-    import os
-
-    infra_path = os.getenv("MTP_INFRA") or os.getenv("MTP_INFRA_PATH")
-    return Path(infra_path) if infra_path else None

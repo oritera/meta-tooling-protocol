@@ -4,7 +4,6 @@ Pydantic adapter for MTP.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Callable, Optional
 
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
@@ -37,14 +36,12 @@ class PydanticAdapter:
         namespace: str | None = None,
         toolset: str | None = None,
         tool: str | None = None,
-        infra_path: Optional[Path] = None,
         registry: Registry | None = None,
     ):
         self._instance = instance
         self._namespace = namespace
         self._toolset = toolset
         self._tool = tool
-        self._infra_path = infra_path
         self._registry = registry
 
     def tool(self) -> Callable[[BlockingInput], BlockingOutput]:
@@ -56,7 +53,6 @@ class PydanticAdapter:
             namespace=self._namespace,
             toolset=self._toolset,
             tool=self._tool,
-            infra_path=self._infra_path,
             registry=self._registry,
         )
         return _tool
