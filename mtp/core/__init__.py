@@ -181,8 +181,11 @@ def infra_doc(
     toolset: str | None = None,
     tool: str | None = None,
     infra_path: Path | None = None,
+    registry: Registry | None = None,
 ) -> str:
-    registry = load_infra(infra_path if infra_path else None)
+    from mtp.infra.registry import load_infra as _load_infra_yaml
+
+    infra_mgr = _load_infra_yaml(infra_path if infra_path else None)
     sections: list[str] = []
 
     def _match(ns: str, ts: str | None, t: str) -> bool:
@@ -194,18 +197,21 @@ def infra_doc(
             return False
         return True
 
+    resolved = registry or _doc_registry
+
     # Generate SDK documentation (with filtering)
-    if registry.sdks and not any([namespace, toolset, tool]):
+    sdk_list = list(infra_mgr.sdks) + [e for e in resolved.sdk_entries() if e.name not in {s.name for s in infra_mgr.sdks}]
+    if sdk_list and not any([namespace, toolset, tool]):
         import sys as _sys
         _sys.path.insert(0, str(MTP_ROOT / "sdks"))
-        sdk_doc = gendoc(registry).strip()
+        sdk_doc = gendoc(infra_mgr).strip()
         if sdk_doc:
             sections.append(sdk_doc)
 
     # Generate cmd tool documentation
-    if registry.cmd:
+    if infra_mgr.cmd:
         cmd_docs = []
-        for entry in registry.cmd:
+        for entry in infra_mgr.cmd:
             for tool_entry in entry.tools:
                 if not any([namespace, toolset, tool]) or _match(entry.name, None, tool_entry.name):
                     desc = tool_entry.description or f"Command-line tool: {tool_entry.command}"
@@ -232,9 +238,10 @@ def infra_doc(
             sections.append("# Cmd Tools\n\n" + "\n\n".join(cmd_docs))
 
     # Generate MCP tool documentation
-    if registry.mcps:
+    mcp_list = list(infra_mgr.mcps) + [e for e in resolved.mcp_entries() if e.name not in {m.name for m in infra_mgr.mcps}]
+    if mcp_list:
         mcp_docs = []
-        for entry in registry.mcps:
+        for entry in mcp_list:
             if not any([namespace, toolset, tool]) or _match(entry.name, None, entry.name):
                 desc = entry.description or f"MCP server: {entry.name}"
                 mcp_docs.append(
@@ -242,6 +249,17 @@ def infra_doc(
                 )
         if mcp_docs:
             sections.append("# MCP Tools\n\n" + "\n\n".join(mcp_docs))
+
+    # Generate manual/registry tool documentation
+    manual_docs_str = docs(
+        namespace=namespace,
+        toolset=toolset,
+        tool=tool,
+        generator="manual",
+        registry_override=resolved,
+    ).strip()
+    if manual_docs_str:
+        sections.append(manual_docs_str)
 
     if not sections:
         if any([namespace, toolset, tool]):
@@ -255,28 +273,14 @@ def exec_doc(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    infra_path: Path | None = None,
     registry: Registry | None = None,
 ) -> str:
     sections: list[tuple[str, str]] = [
         ("MCP/API", mcp_api_doc()),
-        ("Infra", infra_doc(namespace, toolset, tool, infra_path)),
+        ("Tools", infra_doc(namespace, toolset, tool, registry=registry)),
+        ("MTP", mtp_doc()),
+        ("Runtime", runtime_doc()),
     ]
-    if registry is not None:
-        manual_docs = docs(
-            namespace=namespace,
-            toolset=toolset,
-            tool=tool,
-            generator="manual",
-            registry_override=registry,
-        ).strip()
-        sections.append(("Manual", manual_docs))
-    sections.extend(
-        [
-            ("MTP", mtp_doc()),
-            ("Runtime", runtime_doc()),
-        ]
-    )
     return render_sections(sections)
 
 

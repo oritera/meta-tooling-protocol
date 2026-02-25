@@ -190,6 +190,8 @@ class NamespaceModel(BaseModel):
 class Registry:
     def __init__(self) -> None:
         self._namespaces: dict[str, NamespaceModel] = {}
+        self._mcp_entries: dict[str, McpInfra] = {}
+        self._sdk_entries: dict[str, OpenApiInfra] = {}
 
     def namespace(self, name: str | None = None):
         import inspect
@@ -307,6 +309,94 @@ class Registry:
 
     def list_tools(self, namespace_name: str, toolset_name: str) -> list[str]:
         return list(self._namespaces[namespace_name].toolsets[toolset_name].tools.keys())
+
+    # ── MCP / SDK namespace-level entries ──────────────────────────
+
+    def register_mcp(self, name: str, entry: McpInfra) -> None:
+        """Register an MCP infra entry by name."""
+        self._mcp_entries[name] = entry
+
+    def register_sdk(self, name: str, entry: OpenApiInfra) -> None:
+        """Register an SDK (OpenAPI/gRPC) infra entry by name."""
+        self._sdk_entries[name] = entry
+
+    def get_mcp_entry(self, name: str) -> McpInfra | None:
+        """Look up an MCP entry by name."""
+        return self._mcp_entries.get(name)
+
+    def get_sdk_entry(self, name: str) -> OpenApiInfra | None:
+        """Look up an SDK entry by name."""
+        return self._sdk_entries.get(name)
+
+    def mcp_entries(self) -> list[McpInfra]:
+        """Return all registered MCP entries."""
+        return list(self._mcp_entries.values())
+
+    def sdk_entries(self) -> list[OpenApiInfra]:
+        """Return all registered SDK entries."""
+        return list(self._sdk_entries.values())
+
+    def list_all_namespaces(self) -> list[str]:
+        """Return the union of namespace, MCP, and SDK names."""
+        names: set[str] = set(self._namespaces.keys())
+        names.update(self._mcp_entries.keys())
+        names.update(self._sdk_entries.keys())
+        return sorted(names)
+
+    def filter(
+        self,
+        namespaces: list[str] | None = None,
+        toolsets: list[str] | None = None,
+        tools: list[str] | None = None,
+    ) -> Registry:
+        """Create a filtered copy of this registry.
+
+        Args:
+            namespaces: Whitelist of namespace names. None = all.
+            toolsets: Whitelist of "namespace.toolset" patterns. None = all.
+            tools: Whitelist of "namespace.toolset.tool" or "namespace.tool" patterns. None = all.
+        """
+        filtered = Registry()
+        for ns_name, ns_model in self._namespaces.items():
+            if namespaces is not None and ns_name not in namespaces:
+                continue
+            new_ns = NamespaceModel(
+                name=ns_model.name, obj=ns_model.obj,
+                docmodel=ns_model.docmodel,
+            )
+            for ts_name, ts_model in ns_model.toolsets.items():
+                ts_key = f"{ns_name}.{ts_name}"
+                if toolsets is not None and ts_key not in toolsets:
+                    continue
+                new_ts = ToolsetModel(
+                    name=ts_model.name, obj=ts_model.obj,
+                    docmodel=ts_model.docmodel,
+                )
+                for t_name, t_model in ts_model.tools.items():
+                    t_key = f"{ns_name}.{ts_name}.{t_name}"
+                    if tools is not None and t_key not in tools:
+                        continue
+                    new_ts.tools[t_name] = t_model
+                if new_ts.tools:
+                    new_ns.toolsets[ts_name] = new_ts
+            for t_name, t_model in ns_model.tools.items():
+                t_key = f"{ns_name}.{t_name}"
+                if tools is not None and t_key not in tools:
+                    continue
+                new_ns.tools[t_name] = t_model
+            if new_ns.toolsets or new_ns.tools:
+                filtered._namespaces[ns_name] = new_ns
+        # Filter MCP entries
+        for name, entry in self._mcp_entries.items():
+            if namespaces is not None and name not in namespaces:
+                continue
+            filtered._mcp_entries[name] = entry
+        # Filter SDK entries
+        for name, entry in self._sdk_entries.items():
+            if namespaces is not None and name not in namespaces:
+                continue
+            filtered._sdk_entries[name] = entry
+        return filtered
 
 
 registry = Registry()

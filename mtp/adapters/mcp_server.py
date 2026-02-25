@@ -11,6 +11,7 @@ from typing import Any, Optional
 from mtp.core.docgen import DocModel, iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
 from mtp.infra.registry import Registry, load_infra
+from mtp.infra import get_registry
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.core.utils import exec_blocking_with_instance, resolve_instance
 from .help import tool_descriptions
@@ -121,6 +122,7 @@ class MCPAdapter:
     def _register_aggregate_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
         toolset_instances: dict[type, object] = {}
+        # Load infra for iter_registered_tools, but also ensure registry has MCP/SDK
         infra_registry = load_infra(self._infra_path)
         for entry in iter_registered_tools(infra=infra_registry, registry_override=self._registry):
             if not self._match(entry.namespace, entry.toolset, entry.name):
@@ -158,9 +160,25 @@ class MCPAdapter:
 
     def _register_mcp_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
-        registry = load_infra(self._infra_path)
 
-        for entry in registry.mcps:
+        # Merge MCP entries: infra_path takes priority, then registry
+        seen: set[str] = set()
+        mcp_entries = []
+        # infra_path entries first (explicit config takes priority)
+        if self._infra_path:
+            infra_mgr = load_infra(self._infra_path)
+            for entry in infra_mgr.mcps:
+                if entry.name not in seen:
+                    seen.add(entry.name)
+                    mcp_entries.append(entry)
+        # Then registry entries (for entries not already covered)
+        resolved = self._registry or get_registry()
+        for entry in resolved.mcp_entries():
+            if entry.name not in seen:
+                seen.add(entry.name)
+                mcp_entries.append(entry)
+
+        for entry in mcp_entries:
             try:
                 tools = list_tools_sync(entry)
             except Exception:
