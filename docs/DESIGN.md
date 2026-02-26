@@ -211,7 +211,7 @@ class BlockingInput(BaseModel):
 class BlockingOutput(BaseModel):
     stdout: str = ""                    # 捕获的标准输出
     stderr: str = ""                    # 捕获的标准错误
-    result: Optional[JsonValue]         # result 变量的值
+    result: Optional[Any]               # result 变量的值
     traceback: Optional[Traceback]      # 错误追踪信息
 ```
 
