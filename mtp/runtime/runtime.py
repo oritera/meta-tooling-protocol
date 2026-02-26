@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import traceback
 import inspect
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from pathlib import Path
 import sys
 from typing import Any, Dict, Optional
@@ -23,6 +23,7 @@ __all__ = [
     "Instance",
     "get_instance",
     "set_instance",
+    "reset_instance",
     "clear_instance",
     "ensure_instance",
     "new_instance",
@@ -36,18 +37,22 @@ __all__ = [
     "heap_release",
     "heap_lock",
     "heap_try_lock",
+    "Token",
 ]
 
 
 _current_instance: ContextVar[Optional["Instance"]] = ContextVar("mtp_instance", default=None)
 _global_heap: Dict[str, Any] = {}
 _heap_locks: Dict[str, threading.Lock] = {}
+_shell_lock = threading.Lock()
 
 
 def _lock_for(key: str) -> threading.Lock:
-    if key not in _heap_locks:
-        _heap_locks[key] = threading.Lock()
-    return _heap_locks[key]
+    inst = _current_instance.get()
+    locks = inst._locks if inst is not None else _heap_locks
+    if key not in locks:
+        locks[key] = threading.Lock()
+    return locks[key]
 
 
 def _mtp_doc(
@@ -81,41 +86,48 @@ def _track_lock(key: str) -> None:
         instance._held_locks.add(key)
 
 
+def _current_heap() -> Dict[str, Any]:
+    """Return active heap: current Instance's if set, else _global_heap."""
+    inst = _current_instance.get()
+    return inst.heap if inst is not None else _global_heap
+
+
 def heap_get(key: str, default: Any = None, lock: bool = False) -> Any:
     if lock:
         _lock_for(key).acquire()
         _track_lock(key)
-    return _global_heap.get(key, default)
+    return _current_heap().get(key, default)
 
 
 def heap_set(key: str, value: Any) -> Any:
-    _global_heap[key] = value
+    _current_heap()[key] = value
     return value
 
 
 def heap_delete(key: str) -> bool:
-    return _global_heap.pop(key, None) is not None
+    return _current_heap().pop(key, None) is not None
 
 
 def heap_keys() -> list[str]:
-    return list(_global_heap.keys())
+    return list(_current_heap().keys())
 
 
 def heap_clear() -> None:
-    _global_heap.clear()
+    _current_heap().clear()
 
 
 def heap_release(key: str) -> bool:
-    lock_obj = _heap_locks.get(key)
+    inst = _current_instance.get()
+    locks = inst._locks if inst is not None else _heap_locks
+    lock_obj = locks.get(key)
     if lock_obj is None:
         return False
     try:
         lock_obj.release()
     except RuntimeError:
         return False
-    instance = get_instance()
-    if instance is not None:
-        instance._held_locks.discard(key)
+    if inst is not None:
+        inst._held_locks.discard(key)
     return True
 
 
@@ -139,9 +151,12 @@ class Instance(BaseModel):
     heap: Dict[str, Any] = Field(default_factory=dict)
     builtins: Dict[str, Any] = Field(default_factory=dict, exclude=True)
     notebook_path: Optional[str] = Field(default=None, exclude=True)
+    exec_hook: Optional[Any] = Field(default=None, exclude=True)
     _shell: Optional[InteractiveShell] = PrivateAttr(default=None)
     _notebook: Optional[Any] = PrivateAttr(default=None)
     _held_locks: set[str] = PrivateAttr(default_factory=set)
+    _user_ns: Dict[str, Any] = PrivateAttr(default_factory=dict)
+    _locks: Dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
 
     def __init__(self, **data: Any) -> None:
         super().__init__(**data)
@@ -153,6 +168,7 @@ class Instance(BaseModel):
             sys.path.insert(0, cwd)
         if self._shell is None:
             self._shell = InteractiveShell.instance()
+        self._user_ns = dict(self._shell.user_ns)
         if self.notebook_path:
             self._load_notebook()
 
@@ -183,7 +199,7 @@ class Instance(BaseModel):
 
     def release_locks(self) -> None:
         for key in list(self._held_locks):
-            lock_obj = _heap_locks.get(key)
+            lock_obj = self._locks.get(key)
             if lock_obj is None:
                 self._held_locks.discard(key)
                 continue
@@ -268,35 +284,53 @@ class Instance(BaseModel):
         code: str,
         builtins: Optional[Dict[str, Any]] = None,
     ) -> BlockingOutput:
+        # Hook: before_tool_use (sync callback)
+        if self.exec_hook:
+            hr = self.exec_hook("before_tool_use", {"code": code})
+            if hr and hr.get("action") == "block":
+                return BlockingOutput(
+                    stdout="", stderr=hr.get("reason", "blocked by hook"),
+                    result=None, traceback=None,
+                )
+            if hr and "code" in hr:
+                code = hr["code"]
+
         token = _current_instance.set(self)
         shell = self._shell or InteractiveShell.instance()
-        shell.user_ns.update({
-            "heap": self.heap,
-        })
+
+        # Inject heap and builtins into private namespace
+        self._user_ns["heap"] = self.heap
         if "init" in self.heap:
-            shell.user_ns["init"] = self.heap["init"]
+            self._user_ns["init"] = self.heap["init"]
         if self.builtins:
-            shell.user_ns.update(self.builtins)
+            self._user_ns.update(self.builtins)
         if builtins:
-            shell.user_ns.update(builtins)
+            self._user_ns.update(builtins)
+
         stdout_text = ""
         stderr_text = ""
         error: Optional[BaseException] = None
         try:
-            try:
-                with capture_output() as captured:
-                    exec_result = shell.run_cell(code, store_history=True)
-                error = exec_result.error_in_exec or exec_result.error_before_exec
-                stdout_text = captured.stdout
-                stderr_text = captured.stderr
-            except Exception as exc:
-                error = exc
-                captured = None
-                exec_result = None
+            with _shell_lock:
+                saved_ns = shell.user_ns
+                shell.user_ns = self._user_ns
+                try:
+                    try:
+                        with capture_output() as captured:
+                            exec_result = shell.run_cell(code, store_history=True)
+                        error = exec_result.error_in_exec or exec_result.error_before_exec
+                        stdout_text = captured.stdout
+                        stderr_text = captured.stderr
+                    except Exception as exc:
+                        error = exc
+                        captured = None
+                        exec_result = None
+                finally:
+                    shell.user_ns = saved_ns
         finally:
             _current_instance.reset(token)
 
-        result_value = shell.user_ns.get("result")
+        result_value = self._user_ns.get("result")
         tb = Traceback.from_exception(error) if error is not None else None
 
         if self.notebook_path:
@@ -309,12 +343,22 @@ class Instance(BaseModel):
             exec_count = exec_result.execution_count if exec_result is not None else None
             self._append_blocking(code, outputs, exec_count)
 
-        return BlockingOutput(
+        output = BlockingOutput(
             stdout=stdout_text,
             stderr=stderr_text,
             result=result_value,
             traceback=tb,
         )
+
+        # Hook: after_tool_use (sync callback, read-only)
+        if self.exec_hook:
+            self.exec_hook("after_tool_use", {
+                "code": code,
+                "stdout": stdout_text[:500],
+                "error": str(error) if error else "",
+            })
+
+        return output
 
 
 
@@ -323,8 +367,14 @@ def get_instance() -> Optional[Instance]:
     return _current_instance.get()
 
 
-def set_instance(instance: Instance) -> None:
-    _current_instance.set(instance)
+def set_instance(instance: Instance) -> Token:
+    """Set the current Instance for this context. Returns token for reset."""
+    return _current_instance.set(instance)
+
+
+def reset_instance(token: Token) -> None:
+    """Reset the current Instance to its previous value."""
+    _current_instance.reset(token)
 
 
 def clear_instance() -> None:

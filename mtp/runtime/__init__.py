@@ -18,6 +18,7 @@ from .runtime import (
     Instance,
     get_instance,
     set_instance,
+    reset_instance,
     clear_instance,
     ensure_instance,
     new_instance,
@@ -31,6 +32,7 @@ from .runtime import (
     heap_release,
     heap_lock,
     heap_try_lock,
+    Token,
 )
 
 __all__ = [
@@ -42,6 +44,7 @@ __all__ = [
     "Instance",
     "get_instance",
     "set_instance",
+    "reset_instance",
     "clear_instance",
     "ensure_instance",
     "new_instance",
@@ -55,6 +58,7 @@ __all__ = [
     "heap_release",
     "heap_lock",
     "heap_try_lock",
+    "Token",
     "register_runtime_tools",
 ]
 
