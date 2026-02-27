@@ -93,16 +93,27 @@ help(github.list_repos)  # 查看参数、返回值、使用示例
 ```
 ┌─────────────────────────────────────────────────────┐
 │                    CLI Layer                         │
-│              (mtp/cli/app.py)                       │
+│              (mtp/cli/)                              │
 ├─────────────────────────────────────────────────────┤
 │                 Adapter Layer                        │
-│  (APIAdapter, MCPAdapter, PydanticAdapter, etc.)     │
+│  (APIAdapter, MCPAdapter, PydanticAdapter, etc.)    │
 ├─────────────────────────────────────────────────────┤
-│                  Core Layer                          │
-│  (Instance, Registry, DocGen, MCP Client)           │
+│           Core Layer (mtp/core/)                     │
+│  ┌─────────────┐  ┌──────────┐  ┌──────────────┐   │
+│  │ decorators   │  │ docgen   │  │ openapi_doc  │   │
+│  │ @tool @ns    │  │ doc()    │  │ spec parser  │   │
+│  └──────┬───────┘  └────┬─────┘  └──────┬───────┘   │
+│         └───────────────┼───────────────┘            │
+│                         ↓                            │
 ├─────────────────────────────────────────────────────┤
-│                Infrastructure Layer                  │
-│  (SDK Generator, Python Tools, Cmd Tools)           │
+│        Infrastructure Layer (mtp/infra/)             │
+│  ┌──────────┐  ┌────────┐  ┌───────────────────┐   │
+│  │ Registry │  │ models │  │ cmd/python/mcp/   │   │
+│  │ 工具层级  │  │ 配置模型│  │ dynamic loaders   │   │
+│  └──────────┘  └────────┘  └───────────────────┘   │
+├─────────────────────────────────────────────────────┤
+│           Runtime Layer (mtp/runtime/)               │
+│  Instance · heap · exec · notebook                   │
 └─────────────────────────────────────────────────────┘
 ```
 
@@ -178,17 +189,20 @@ MTP 使用适配器模式将核心功能暴露为多种协议：
 ## 工具发现流程
 
 ```
-infra.yaml → InfraManager → load_tools()
-                  ↓
-         ┌───────┴───────┐
-         ↓               ↓
-    Python Tools    MCP Servers
-         ↓               ↓
-    @tool 装饰器    list_tools_sync()
-         ↓               ↓
-    Registry ←──────────┘
-         ↓
-    DocGenerator.docs()
+infra.yaml ──→ InfraManager ──→ load_all() ──→ Registry
+                    │                              │
+            ┌───────┼────────┐              Namespace
+            │       │        │                  │
+         Python   MCP    OpenAPI          ┌─────┴─────┐
+            │       │        │          Toolset    Tool(ns-level)
+         @tool   register  register       │
+            │    _mcp()   _sdk()       Tool(ts-level)
+            ↓       ↓        ↓
+            └───────→ Registry ←─────────┘
+                         │
+                    Instance.use()
+                         │
+                    builtins dict
 ```
 
 ---

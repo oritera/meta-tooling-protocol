@@ -8,9 +8,11 @@ import inspect
 from pathlib import Path
 from typing import Any, Optional
 
-from mtp.core.docgen import DocModel, iter_registered_tools
+from mtp.infra.registry import DocModel
+from mtp.core.docgen import iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
-from mtp.infra.registry import Registry, load_infra
+from mtp.infra.models import load_infra
+from mtp.infra.registry import Registry
 from mtp.infra import get_registry
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.core.utils import exec_blocking_with_instance, resolve_instance

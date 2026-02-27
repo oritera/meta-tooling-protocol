@@ -9,7 +9,8 @@ from pathlib import Path
 import sys
 import types
 
-from mtp.infra.registry import InfraManager, PythonInfra, Registry, load_infra
+from mtp.infra.models import InfraManager, PythonInfra, load_infra
+from mtp.infra.registry import Registry
 
 __all__ = [
     "load_tools",
@@ -76,7 +77,7 @@ def import_module(path: Path, module_name: str, *, namespace_name: str | None = 
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to import Python file: {path}")
     module = importlib_util.module_from_spec(spec)
-    if namespace_name and not hasattr(module, "__namespace__"):
+    if namespace_name and not hasattr(module, "__namespace__"):  # set by @namespace decorator at import time
         module.__namespace__ = namespace_name
     sys.modules[module_name] = module
     try:
@@ -132,7 +133,11 @@ def load_tools(
                 continue
             try:
                 import_module(path, module_name, namespace_name=entry.name)
-            except Exception:
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Failed to load Python tool %s from %s: %s", entry.name, path, exc
+                )
                 continue
             loaded.append(module_name)
     finally:

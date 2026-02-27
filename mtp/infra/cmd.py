@@ -12,7 +12,8 @@ import os
 import subprocess
 from typing import Any
 
-from .registry import CmdToolEntry, InfraManager, Registry, load_infra, MTP_ROOT
+from .models import CmdToolEntry, InfraManager, load_infra, MTP_ROOT
+from .registry import Registry
 from mtp.core.utils import split_cmd as _split_cmd_base
 import sys
 
@@ -107,7 +108,7 @@ def _run_cmd(entry: CmdToolEntry):
         }
 
     desc = entry.description or f"Run command: {entry.command}"
-    from mtp.core.docgen import DocModel
+    from mtp.infra.registry import DocModel
 
     docmodel = DocModel.from_function(run)
     run.__docmodel__ = DocModel(description=desc, signature=docmodel.signature)

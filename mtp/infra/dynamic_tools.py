@@ -18,7 +18,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from .registry import MTP_ROOT, Registry, registry as _default_registry
+from .models import MTP_ROOT
+from .registry import Registry, registry as _default_registry
 
 __all__ = [
     "register_dynamic_tool",
@@ -143,7 +144,7 @@ def register_dynamic_tool(
     else:
         reg.register_function(func, name=register_name, namespace=namespace)
 
-    docmodel = getattr(func, "__docmodel__", None)
+    docmodel = getattr(func, "__docmodel__", None)  # set by register_function above
     description = docmodel.description if docmodel else register_name
 
     path: str | None = None

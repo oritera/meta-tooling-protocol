@@ -14,7 +14,7 @@ import subprocess
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from mtp.infra.registry import (
+from mtp.infra.models import (
     CmdInfra,
     InfraItem,
     McpInfra,

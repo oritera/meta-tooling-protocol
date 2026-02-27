@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from mtp.core.docgen import help_doc
-from mtp.infra.registry import (
+from mtp.infra.models import (
     CmdInfra,
     CmdTool,
     InfraManager,

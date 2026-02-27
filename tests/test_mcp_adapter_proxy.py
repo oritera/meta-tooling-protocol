@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 
 from mtp.core.mcp_client import ToolInfo
-from mtp.infra.registry import InfraManager, McpInfra, save_infra
+from mtp.infra.models import InfraManager, McpInfra, save_infra
 from mtp.adapters import MCPAdapter
 
 

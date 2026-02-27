@@ -96,13 +96,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .docgen import DocModel as _DocModel, registry as _doc_registry
-from .docgen import (
+from mtp.infra.registry import (
     DocModel,
-    NamespaceModel,
+    registry as _doc_registry,
     Registry,
-    ToolModel,
-    ToolsetModel,
+)
+from mtp.infra.models import MTP_ROOT, load_infra
+from .docgen import (
     DocGenerator,
     doc,
     gendoc,
@@ -118,14 +118,9 @@ from .docgen import (
     tool,
     toolset,
 )
-from mtp.infra.registry import MTP_ROOT, load_infra
 
 __all__ = [
-    "DocModel",
-    "NamespaceModel",
     "Registry",
-    "ToolModel",
-    "ToolsetModel",
     "doc",
     "gendoc",
     "render_sections",
@@ -160,21 +155,18 @@ def mtp_doc() -> str:
 
 _ns = _doc_registry.get_namespace("mtp")
 if _ns:
-    _ns.docmodel = _DocModel.from_docstring(__doc__ or "", "mtp")
-
-
-def _strip_first_heading(doc: str) -> str:
-    lines = doc.splitlines()
-    if lines and lines[0].startswith("# "):
-        return "\n".join(lines[1:]).lstrip()
-    return doc
+    _ns.docmodel = DocModel.from_docstring(__doc__ or "", "mtp")
 
 
 def runtime_doc() -> str:
     ns = _doc_registry.get_namespace("mtp")
     if not ns or "runtime" not in ns.toolsets:
         return ""
-    return _strip_first_heading(docs(namespace="mtp", toolset="runtime", generator="manual").strip())
+    raw = docs(namespace="mtp", toolset="runtime", generator="manual").strip()
+    lines = raw.splitlines()
+    if lines and lines[0].startswith("# "):
+        return "\n".join(lines[1:]).lstrip()
+    return raw
 
 
 def infra_doc(
@@ -184,7 +176,7 @@ def infra_doc(
     infra_path: Path | None = None,
     registry: Registry | None = None,
 ) -> str:
-    from mtp.infra.registry import load_infra as _load_infra_yaml
+    from mtp.infra.models import load_infra as _load_infra_yaml
 
     infra_mgr = _load_infra_yaml(infra_path if infra_path else None)
     sections: list[str] = []

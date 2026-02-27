@@ -18,7 +18,7 @@ from mtp.core.mtp_registry import (
 )
 from mtp.core.mcp_client import list_tools_sync
 from mtp.core.venv import ensure_venv, install_packages, venv_root
-from mtp.infra.registry import InfraManager, load_infra, save_infra
+from mtp.infra.models import InfraManager, load_infra, save_infra
 
 from .. import infra as infra_cli
 from ..shared import console, fail, resolve_infra_path

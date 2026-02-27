@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .utils import show_header, infra_root, sdk_root, cleanup_paths
-from mtp.infra.registry import (
+from mtp.infra.models import (
     InfraManager,
     MTP_ROOT,
     OpenApiInfra,

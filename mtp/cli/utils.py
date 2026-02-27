@@ -8,7 +8,7 @@ import shutil
 from rich.console import Console
 from rich.panel import Panel
 
-from mtp.infra.registry import MTP_ROOT
+from mtp.infra.models import MTP_ROOT
 
 
 def show_header(title: str, subtitle: str, console: Console) -> None:

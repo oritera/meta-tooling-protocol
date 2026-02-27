@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 
 from mtp.core.docgen import doc as generate_help
-from mtp.infra.registry import load_infra
+from mtp.infra.models import load_infra
 
 from ..shared import console, fail, resolve_infra_path
 from ..utils import show_header, sdk_root
