@@ -96,12 +96,6 @@ class _McpProxy:
         return _tool
 
 
-def _builtin_tools_enabled() -> bool:
-    import os
-    value = os.getenv("MTP_REGISTER_BUILTIN_TOOLS", "0").strip().lower()
-    return value not in {"0", "false", "no", "off"}
-
-
 def _infra_file() -> Path | None:
     import os
 
@@ -156,12 +150,6 @@ def __getattr__(name: str):
     if name.startswith("_"):
         raise AttributeError(name)
 
-    # 1. Builtin tools (env-gated)
-    if _builtin_tools_enabled():
-        from mtp.tools.builtins import BUILTIN_TOOLS
-        if name in BUILTIN_TOOLS:
-            return BUILTIN_TOOLS[name]
-
     registry = get_registry()
 
     # 2. Fast path: check registry (pre-loaded entries)
@@ -183,7 +171,4 @@ def __dir__():
     _ensure_loaded()
     registry = get_registry()
     names = set(registry.list_all_namespaces())
-    if _builtin_tools_enabled():
-        from mtp.tools.builtins import BUILTIN_TOOLS
-        names.update(BUILTIN_TOOLS.keys())
     return sorted(names)
