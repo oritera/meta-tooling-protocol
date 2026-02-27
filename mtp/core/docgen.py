@@ -348,7 +348,7 @@ def namespace(
     return full_name
 
 
-def tool(name: str | None = None, desc: str | None = None, *, _registry: Registry = registry):
+def tool(name: str | None = None, desc: str | None = None, *, toolset: str | None = None, _registry: Registry = registry):
     from functools import wraps
     from typing import cast
 
@@ -435,12 +435,17 @@ def tool(name: str | None = None, desc: str | None = None, *, _registry: Registr
                 module.__namespace__ = namespace_name
                 _registry.register_namespace(namespace_name, module)
                 module.man = lambda: _registry.get_namespace(namespace_name).man()
-                toolset_name = module.__name__.split(".")[-1]
-                _registry.register_toolset(namespace_name, toolset_name, None)
-                _registry.register_tool(namespace_name, toolset_name, tool_name, wrapped)
+                resolved_toolset = toolset or getattr(module, "__toolset__", None) or module.__name__.split(".")[-1]
+                _registry.register_toolset(namespace_name, resolved_toolset, None)
+                _registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
                 return wrapped
             namespace_name = cast(str, namespace_name)
-            _registry.register_namespace_tool(namespace_name, tool_name, wrapped)
+            resolved_toolset = toolset or getattr(module, "__toolset__", None)
+            if resolved_toolset:
+                _registry.register_toolset(namespace_name, resolved_toolset, None)
+                _registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
+            else:
+                _registry.register_namespace_tool(namespace_name, tool_name, wrapped)
             return wrapped
         return _ToolDescriptor(wrapped)
 
@@ -453,10 +458,24 @@ def tool(name: str | None = None, desc: str | None = None, *, _registry: Registr
 
 
 def toolset(name: str | None = None, *, _registry: Registry = registry):
+    import inspect as _inspect
+    import sys as _sys
+
+    # Module-level statement: ``toolset("fs")`` — set __toolset__ on caller module
+    # and pre-register the toolset in the registry so subsequent @tool() calls
+    # can resolve it.
+    if name is not None:
+        frame = _inspect.currentframe().f_back
+        caller_module = _sys.modules.get(frame.f_globals["__name__"])
+        if caller_module is not None:
+            caller_module.__toolset__ = name
+            ns = getattr(caller_module, "__namespace__", None)
+            if ns:
+                _registry.register_toolset(ns, name, None)
+
     def wrap(cls: type) -> type:
         tools = [n for n in dir(cls) if not n.startswith("_") and getattr(getattr(cls, n), "__is_tool__", False)]
         toolset_name = name or cls.__name__
-        import sys as _sys
         from typing import cast
 
         module = _sys.modules[cls.__module__]
@@ -694,15 +713,20 @@ def combined_docs(
     resolved_registry = _resolve_registry(registry_override)
     mtp_ns = resolved_registry.get_namespace("mtp")
     if mtp_ns:
-        runtime_toolset = mtp_ns.toolsets.get("runtime")
-        builtin_tools: list[ToolModel] = []
-        if runtime_toolset:
-            builtin_tools.extend(runtime_toolset.tools.values())
-        builtin_tools.extend(mtp_ns.tools.values())
-        if tool is not None:
-            builtin_tools = [t for t in builtin_tools if _tool_filter_match(tool, t)]
+        # Collect all tools from non-runtime toolsets and namespace-level tools
+        all_mtp_tools: list[ToolModel] = []
+        non_runtime_toolsets = {
+            ts_name: ts for ts_name, ts in mtp_ns.toolsets.items() if ts_name != "runtime"
+        }
+        for ts in non_runtime_toolsets.values():
+            all_mtp_tools.extend(ts.tools.values())
+        all_mtp_tools.extend(mtp_ns.tools.values())
 
-        if tool is None or builtin_tools:
+        runtime_toolset = mtp_ns.toolsets.get("runtime")
+        if tool is not None:
+            all_mtp_tools = [t for t in all_mtp_tools if _tool_filter_match(tool, t)]
+
+        if tool is None or all_mtp_tools:
             lines.append("# mtp")
             if not full and mtp_ns.docmodel.description:
                 lines.append(mtp_ns.docmodel.description)
@@ -714,12 +738,25 @@ def combined_docs(
                     lines.append(runtime_toolset.docmodel.description)
                 lines.append("")
 
-            lines.append("## builtin")
-            lines.append("")
-            if builtin_tools:
-                for tool_item in sorted(builtin_tools, key=lambda item: item.name):
+            # Render each non-runtime toolset
+            for ts_name in sorted(non_runtime_toolsets):
+                ts = non_runtime_toolsets[ts_name]
+                ts_tools = list(ts.tools.values())
+                if tool is not None:
+                    ts_tools = [t for t in ts_tools if _tool_filter_match(tool, t)]
+                if not ts_tools and tool is not None:
+                    continue
+                _append_toolset_docs(lines, ts)
+
+            # Namespace-level tools (not in any toolset)
+            ns_tools = list(mtp_ns.tools.values())
+            if tool is not None:
+                ns_tools = [t for t in ns_tools if _tool_filter_match(tool, t)]
+            if ns_tools:
+                for tool_item in sorted(ns_tools, key=lambda item: item.name):
                     _append_tool_doc(lines, tool_item)
-            elif tool is None:
+
+            if not all_mtp_tools and tool is None:
                 lines.append("No builtin tools registered.")
                 lines.append("")
 

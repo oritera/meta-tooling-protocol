@@ -13,7 +13,8 @@ How to read this doc (for AI):
 - For python execution, call mtp.runtime.python_exec (MCP) or POST /mtp/python_exec (API).
 - For infra tools, import from `mtp.tools` and pass arguments via keyword args.
 - By default, imports resolve from ~/.mtp/infra.yaml; set MTP_INFRA to use a local infra.yaml.
-- Set MTP_REGISTER_RUNTIME_TOOLS=1 to register mtp.runtime tools.
+- Use Instance.use("mtp", toolsets=["builtin"]) to register builtin tools (read, write, edit, shell, etc.).
+- Use Instance.use("mtp", toolsets=["runtime"]) to register runtime tools (python_exec, heap_*, etc.).
 - Progressive discovery: use `help(tool_name)` to see detailed docs, `dir(tool_name)` to list methods.
 
 python_exec is the only external tool exposed by MTP.
@@ -290,24 +291,7 @@ def register_runtime_tools() -> None:
     _register()
 
 
-def _runtime_tools_enabled() -> bool:
-    value = os.getenv("MTP_REGISTER_RUNTIME_TOOLS", "0").strip().lower()
-    return value not in {"0", "false", "no", "off"}
-
-
 def register_builtin_tools() -> None:
     from mtp.tools.builtins import register_builtin_tools as _register
 
     _register()
-
-
-def _builtin_tools_enabled() -> bool:
-    value = os.getenv("MTP_REGISTER_BUILTIN_TOOLS", "0").strip().lower()
-    return value not in {"0", "false", "no", "off"}
-
-
-if _runtime_tools_enabled():
-    register_runtime_tools()
-
-if _builtin_tools_enabled():
-    register_builtin_tools()

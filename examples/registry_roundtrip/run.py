@@ -2,8 +2,10 @@ import os
 import shutil
 import subprocess
 import sys
-import uuid
 from pathlib import Path
+
+_DEFAULT_REMOTE = "https://github.com/intent-engineering/registry"
+_DEFAULT_NAMESPACE = "remote_demo"
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> None:
@@ -12,10 +14,8 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
 
 
 def main() -> int:
-    repo = os.environ.get("MTP_REGISTRY_REMOTE", "https://github.com/intent-engineering/registry")
-    namespace = os.environ.get("MTP_REGISTRY_NAMESPACE")
-    if not namespace:
-        namespace = f"remote_{uuid.uuid4().hex[:8]}"
+    repo = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MTP_REGISTRY_REMOTE", _DEFAULT_REMOTE)
+    namespace = sys.argv[2] if len(sys.argv) > 2 else _DEFAULT_NAMESPACE
 
     mtp_home = Path(os.environ.get("MTP_HOME", str(Path.home() / ".mtp")))
     infra_dir = mtp_home / "infra" / namespace

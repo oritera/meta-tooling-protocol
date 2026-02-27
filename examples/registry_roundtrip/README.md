@@ -14,29 +14,27 @@ This example performs a **full remote registry roundtrip** using Git:
 - You have **push** access to the registry repo
 - `mtp` is available in PATH
 
-## Environment variables
+## Usage
 
-- `MTP_REGISTRY_REMOTE` (required for your repo)
-  - Example: `https://github.com/intent-engineering/registry`
-- `MTP_REGISTRY_NAMESPACE` (optional)
-  - If not set, a random namespace is generated
+```
+python run.py [REMOTE] [NAMESPACE]
+```
+
+- `REMOTE` — registry Git URL (default: `https://github.com/intent-engineering/registry`)
+- `NAMESPACE` — namespace name (default: `remote_demo`)
 
 ## Run
 
 PowerShell:
 
 ```
-$env:MTP_REGISTRY_REMOTE = "https://github.com/intent-engineering/registry"
-$env:MTP_REGISTRY_NAMESPACE = "remote_demo"
-python .\run.py
+python .\run.py https://github.com/intent-engineering/registry remote_demo
 ```
 
 Bash:
 
 ```
-export MTP_REGISTRY_REMOTE=https://github.com/intent-engineering/registry
-export MTP_REGISTRY_NAMESPACE=remote_demo
-python ./run.py
+python ./run.py https://github.com/intent-engineering/registry remote_demo
 ```
 
 ## Notes

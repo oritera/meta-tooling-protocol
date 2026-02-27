@@ -143,6 +143,24 @@ def heap_try_lock(key: str) -> bool:
     return acquired
 
 
+def _ensure_mtp_toolsets(namespace: str, toolsets: list[str] | None) -> None:
+    """Lazily register MTP's own toolsets into the global registry.
+
+    ``mtp/builtin`` and ``mtp/runtime`` tools are only populated after
+    their respective ``register_*()`` functions run.  This helper
+    triggers them on-demand so callers don't need to care about ordering.
+    """
+    if namespace != "mtp":
+        return
+    all_requested = toolsets is None  # None means "all toolsets"
+    if all_requested or not (set(toolsets) <= {"runtime"}):
+        from mtp.tools.builtins import register_builtin_tools
+        register_builtin_tools()
+    if all_requested or "runtime" in toolsets:
+        from mtp.runtime import register_runtime_tools
+        register_runtime_tools()
+
+
 class Instance(BaseModel):
     """Runtime instance for mtp."""
 
@@ -177,6 +195,59 @@ class Instance(BaseModel):
 
     def register_builtin(self, name: str, value: Any) -> None:
         self.builtins[name] = value
+
+    def use(
+        self,
+        namespace: str,
+        toolsets: list[str] | None = None,
+        tools: list[str] | None = None,
+    ) -> "Instance":
+        """Register tools from the MTP registry into this instance's builtins.
+
+        Args:
+            namespace: Dotted namespace name (e.g. ``"mtp"``, ``"github.api"``).
+            toolsets:  Whitelist of toolset names within the namespace.
+                       ``None`` means all toolsets.
+            tools:     Whitelist of tool names to register.
+                       ``None`` means all tools in matching toolsets.
+
+        Examples::
+
+            instance.use("mtp")                                     # everything
+            instance.use("mtp", toolsets=["builtin"])               # all builtins
+            instance.use("mtp", toolsets=["builtin"], tools=["shell", "edit"])
+            instance.use("mtp", tools=["shell"])                    # from any toolset
+
+        Returns self for chaining.
+        """
+        from mtp.infra import get_registry
+
+        _ensure_mtp_toolsets(namespace, toolsets)
+
+        reg = get_registry()
+        ns = reg.get_namespace(namespace)
+        if ns is None:
+            return self
+
+        tools_set = set(tools) if tools is not None else None
+
+        # Namespace-level tools (not in any toolset)
+        if toolsets is None:
+            for t_name, t_model in ns.tools.items():
+                if tools_set is not None and t_name not in tools_set:
+                    continue
+                self.builtins.setdefault(t_name, t_model.func)
+
+        # Toolset-level tools
+        for ts_name, ts_model in ns.toolsets.items():
+            if toolsets is not None and ts_name not in toolsets:
+                continue
+            for t_name, t_model in ts_model.tools.items():
+                if tools_set is not None and t_name not in tools_set:
+                    continue
+                self.builtins.setdefault(t_name, t_model.func)
+
+        return self
 
     def last_heap_item(self) -> Any:
         if not self.heap:
