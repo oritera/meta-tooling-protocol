@@ -290,6 +290,20 @@ class Registry:
             return
         ns.toolsets.pop(toolset_name, None)
 
+    def remove_tool(self, namespace_name: str, toolset_name: str, tool_name: str) -> bool:
+        """Remove a single tool from a toolset. Returns True if removed."""
+        ts = self.get_toolset(namespace_name, toolset_name)
+        if ts is None:
+            return False
+        return ts.tools.pop(tool_name, None) is not None
+
+    def remove_namespace_tool(self, namespace_name: str, tool_name: str) -> bool:
+        """Remove a namespace-level tool. Returns True if removed."""
+        ns = self._namespaces.get(namespace_name)
+        if ns is None:
+            return False
+        return ns.tools.pop(tool_name, None) is not None
+
     def get_namespace(self, name: str) -> NamespaceModel | None:
         return self._namespaces.get(name)
 
