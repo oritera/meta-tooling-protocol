@@ -29,12 +29,16 @@ def load_all(
     # 2. Cmd tools (already idempotent via _loaded dict)
     loaded.extend(load_cmds(infra, registry=registry))
 
-    # 3. MCP entries — register at namespace level
+    # 3. Dynamic tools (idempotent via _loaded dict)
+    from mtp.infra.dynamic_tools import load_dynamic_tools
+    loaded.extend(load_dynamic_tools(registry=target))
+
+    # 4. MCP entries — register at namespace level
     for entry in infra.mcps:
         target.register_mcp(entry.name, entry)
         loaded.append(entry.name)
 
-    # 4. SDK entries — register at namespace level
+    # 5. SDK entries — register at namespace level
     for entry in infra.sdks:
         target.register_sdk(entry.name, entry)
         loaded.append(entry.name)
