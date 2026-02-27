@@ -9,7 +9,7 @@ from pathlib import Path
 import typer
 
 from mtp.core.utils import infer_api_type, first_line
-from mtp.infra.registry import InfraManager, load_infra
+from mtp.infra.models import InfraManager, load_infra
 
 from ..shared import console, resolve_infra_path
 from ..utils import show_header

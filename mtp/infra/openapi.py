@@ -12,7 +12,7 @@ from mtp.core.docgen import (
     list_toolsets as _list_toolsets,
     list_tools as _list_tools,
 )
-from .registry import InfraManager
+from .models import InfraManager
 
 __all__ = [
     "list_namespaces",

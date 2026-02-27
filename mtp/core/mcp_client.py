@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
-from mtp.infra.registry import McpInfra
+from mtp.infra.models import McpInfra
 
 __all__ = [
     "list_tools_sync",

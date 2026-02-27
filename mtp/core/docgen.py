@@ -4,39 +4,33 @@ from __future__ import annotations
 
 import inspect
 import json
-import re
 import sys
 from pathlib import Path
-from typing import Any, Callable, Protocol
-from urllib.parse import urlparse
-from urllib.request import url2pathname
+from typing import Any, Callable
 
-import httpx
-import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from mtp.infra.models import InfraManager, load_infra
 from mtp.infra.registry import (
     DocModel,
     ToolModel,
-    ToolsetModel,
-    NamespaceModel,
     Registry,
     registry,
-    InfraManager,
-    OpenApiInfra,
-    load_infra,
+)
+from mtp.core.markdown import md_section as _md_section, md_code as _md_code
+from mtp.core.openapi_doc import (
+    InfraToolDoc,
+    infer_sdk_type as _infer_sdk_type,
+    openapi_tool_docs as _openapi_tool_docs,
+    openapi_list_namespaces,
+    openapi_list_toolsets,
+    openapi_list_tools,
+    openapi_docs,
 )
 from .python_tools import name_module
 from .mcp_client import list_tools_sync
-from .utils import find_openapi_spec_file
 
 __all__ = [
-    "DocModel",
-    "ToolModel",
-    "ToolsetModel",
-    "NamespaceModel",
-    "Registry",
-    "registry",
     "RegisteredTool",
     "render_sections",
     "gendoc",
@@ -63,17 +57,6 @@ def _resolve_registry(registry_override: Registry | None) -> Registry:
     return registry_override or registry
 
 
-
-def _md_section(level: int, title: str, *content: str) -> str:
-    lines = [f"{'#' * level} {title}", ""]
-    lines.extend(content)
-    return "\n".join(lines)
-
-
-def _md_code(code: str, lang: str = "python") -> str:
-    return f"```{lang}\n{code}\n```"
-
-
 def render_sections(sections: list[tuple[str, str]]) -> str:
     rendered: list[str] = []
     for title, content in sections:
@@ -83,54 +66,10 @@ def render_sections(sections: list[tuple[str, str]]) -> str:
     return "\n\n".join(rendered)
 
 
-
-
-
-def _is_manual_namespace(name: str, registry_override: Registry | None = None) -> bool:
-    return _resolve_registry(registry_override).get_namespace(name) is not None
-
-
-def _is_mcp_namespace(name: str, infra: InfraManager | None = None, registry_override: Registry | None = None) -> bool:
-    resolved = _resolve_registry(registry_override)
-    if resolved.get_mcp_entry(name) is not None:
-        return True
-    infra = infra or load_infra()
-    return name in mcp_list_namespaces(infra)
-
-
 def _load_infra(infra: InfraManager | None = None, registry_override: Registry | None = None) -> None:
     from mtp.core.loader import load_all
 
     load_all(infra, registry=registry_override)
-
-
-def _all_namespaces(infra: InfraManager | None = None, registry_override: Registry | None = None) -> list[str]:
-    infra = infra or load_infra()
-    _load_infra(infra, registry_override)
-    resolved = _resolve_registry(registry_override)
-    return resolved.list_all_namespaces()
-
-
-def _split_doc_path(
-    path: str,
-    infra: InfraManager | None = None,
-    registry_override: Registry | None = None,
-) -> tuple[str | None, str | None, str | None]:
-    parts = [part for part in path.split(".") if part]
-    if not parts:
-        return None, None, None
-    namespaces = _all_namespaces(infra=infra, registry_override=registry_override)
-    for idx in range(len(parts), 0, -1):
-        candidate = ".".join(parts[:idx])
-        if candidate in namespaces:
-            remainder = parts[idx:]
-            toolset = remainder[0] if len(remainder) > 0 else None
-            tool = remainder[1] if len(remainder) > 1 else None
-            return candidate, toolset, tool
-    namespace = parts[0]
-    toolset = parts[1] if len(parts) > 1 else None
-    tool = parts[2] if len(parts) > 2 else None
-    return namespace, toolset, tool
 
 
 def doc(
@@ -161,16 +100,33 @@ def doc(
     """
     infra = infra or load_infra()
     _load_infra(infra, registry_override)
+    resolved = _resolve_registry(registry_override)
     if toolset is None and tool is None and isinstance(namespace, str) and "." in namespace:
-        namespace, toolset, tool = _split_doc_path(namespace, infra=infra, registry_override=registry_override)
+        # Inline: split dotted path into (namespace, toolset, tool)
+        parts = [part for part in namespace.split(".") if part]
+        if parts:
+            all_ns = resolved.list_all_namespaces()
+            namespace, toolset, tool = None, None, None
+            for idx in range(len(parts), 0, -1):
+                candidate = ".".join(parts[:idx])
+                if candidate in all_ns:
+                    remainder = parts[idx:]
+                    namespace = candidate
+                    toolset = remainder[0] if len(remainder) > 0 else None
+                    tool = remainder[1] if len(remainder) > 1 else None
+                    break
+            else:
+                namespace = parts[0]
+                toolset = parts[1] if len(parts) > 1 else None
+                tool = parts[2] if len(parts) > 2 else None
     if namespace is None:
         if tool is None and toolset is not None:
             tool = toolset
             toolset = None
         return combined_docs(infra, tool=tool, full=full, registry_override=registry_override)
-    if _is_manual_namespace(namespace, registry_override):
+    if resolved.get_namespace(namespace) is not None:
         return manual_docs(namespace, toolset, tool, full=full, registry_override=registry_override)
-    if _is_mcp_namespace(namespace, infra):
+    if resolved.get_mcp_entry(namespace) is not None or namespace in mcp_list_namespaces(infra):
         return mcp_docs(namespace, toolset, tool, infra=infra, full=full)
     if namespace not in openapi_list_namespaces(infra):
         return f"Unknown namespace: {namespace}"
@@ -201,9 +157,11 @@ def gendoc(infra: InfraManager | None = None) -> str:
     return docs(generator="openapi", infra=infra)
 
 
+# ── Registration API ──────────────────────────────────────────────────
+
 def register_namespace(name: str, obj: Any = None, *, registry_override: Registry | None = None) -> None:
     """Register a namespace without using decorators.
-    
+
     Args:
         name: Namespace name
         obj: Optional namespace object (module or class)
@@ -219,7 +177,7 @@ def register_toolset(
     registry_override: Registry | None = None,
 ) -> None:
     """Register a toolset without using decorators.
-    
+
     Args:
         namespace_name: Parent namespace name
         name: Toolset name
@@ -237,7 +195,7 @@ def register_tool(
     registry_override: Registry | None = None,
 ) -> None:
     """Register a tool without using decorators.
-    
+
     Args:
         namespace_name: Parent namespace name
         toolset_name: Parent toolset name
@@ -255,7 +213,7 @@ def register_namespace_tool(
     registry_override: Registry | None = None,
 ) -> None:
     """Register a tool at namespace level without using decorators.
-    
+
     Args:
         namespace_name: Parent namespace name
         name: Tool name
@@ -273,15 +231,6 @@ class RegisteredTool(BaseModel):
     func: Any
     docmodel: DocModel
     toolset_obj: type | None = None
-
-
-class InfraToolDoc(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    name: str
-    description: str | None = None
-    signature: str | None = None
-    toolset: str | None = None
 
 
 InfraEntry = tuple[str, str, str | None, list[ToolModel | InfraToolDoc]]
@@ -316,6 +265,7 @@ def iter_registered_tools(infra: InfraManager | None = None, registry_override: 
                 )
 
 
+# ── Decorators ────────────────────────────────────────────────────────
 
 def namespace(
     name: str | None = None,
@@ -337,7 +287,7 @@ def namespace(
     if "." in caller_module:
         parent_module = _sys.modules.get(caller_module.rsplit(".", 1)[0])
         if parent_module:
-            parent_ns = getattr(parent_module, "__namespace__", None)
+            parent_ns = getattr(parent_module, "__namespace__", None)  # set by @namespace decorator
 
     full_name = f"{parent_ns}.{name}" if parent_ns else name
     current_module = _sys.modules[caller_module]
@@ -354,14 +304,15 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
 
     class _ToolDescriptor:
         def __init__(self, func: Callable[..., Any]) -> None:
+            # func is always the wrapped function from tool().wrap() with attrs set at lines 371-375
             self._func = func
             self.__name__ = func.__name__
             self.__qualname__ = func.__qualname__
             self.__doc__ = func.__doc__
-            self.__tool_name__ = getattr(func, "__tool_name__", func.__name__)
-            self.__is_tool__ = getattr(func, "__is_tool__", True)
-            self.__docmodel__ = getattr(func, "__docmodel__", None)
-            self.man = getattr(func, "man", None)
+            self.__tool_name__ = func.__tool_name__
+            self.__is_tool__ = func.__is_tool__
+            self.__docmodel__ = func.__docmodel__
+            self.man = func.man
 
         def __call__(self, *a, **k):
             return self._func(*a, **k)
@@ -375,34 +326,33 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
             import sys as _sys
 
             module = _sys.modules[owner.__module__]
-            namespace_name = getattr(module, "__namespace__", None)
+            namespace_name = getattr(module, "__namespace__", None)  # set by @namespace decorator
             if not namespace_name:
                 parent_ns = None
                 if "." in module.__name__:
                     parent_module = _sys.modules.get(module.__name__.rsplit(".", 1)[0])
                     if parent_module:
-                        parent_ns = getattr(parent_module, "__namespace__", None)
+                        parent_ns = getattr(parent_module, "__namespace__", None)  # set by @namespace decorator
                 namespace_name = parent_ns or module.__name__
                 module.__namespace__ = namespace_name
                 _registry.register_namespace(namespace_name, module)
                 module.man = lambda: _registry.get_namespace(namespace_name).man()
 
-            toolset_name = getattr(owner, "__toolset_name__", None) or owner.__name__
+            toolset_name = getattr(owner, "__toolset_name__", None) or owner.__name__  # set by prior @tool.__set_name__
             owner.__toolset_name__ = toolset_name
-            if not getattr(owner, "__namespace__", None):
+            if not getattr(owner, "__namespace__", None):  # set by prior @tool.__set_name__
                 owner.__namespace__ = namespace_name
-            tools = getattr(owner, "__tools__", None)
+            tools = getattr(owner, "__tools__", None)  # set by prior @tool.__set_name__
             if tools is None:
                 tools = []
                 owner.__tools__ = tools
             if name not in tools:
                 tools.append(name)
-            if not getattr(owner, "__docmodel__", None):
+            if not getattr(owner, "__docmodel__", None):  # set by prior @tool.__set_name__
                 owner.__docmodel__ = DocModel.from_docstring(owner.__doc__ or "", toolset_name)
 
             _registry.register_toolset(namespace_name, toolset_name, owner)
-            tool_name = getattr(self._func, "__tool_name__", name)
-            _registry.register_tool(namespace_name, toolset_name, tool_name, self._func)
+            _registry.register_tool(namespace_name, toolset_name, self._func.__tool_name__, self._func)
             owner.man = classmethod(lambda c: _registry.get_toolset(namespace_name, toolset_name).man())
 
     def wrap(func: Callable[..., Any]):
@@ -429,18 +379,18 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
             import sys as _sys
 
             module = _sys.modules[func.__module__]
-            namespace_name = getattr(module, "__namespace__", None)
+            namespace_name = getattr(module, "__namespace__", None)  # set by @namespace decorator
             if not namespace_name:
                 namespace_name = "mtp"
                 module.__namespace__ = namespace_name
                 _registry.register_namespace(namespace_name, module)
                 module.man = lambda: _registry.get_namespace(namespace_name).man()
-                resolved_toolset = toolset or getattr(module, "__toolset__", None) or module.__name__.split(".")[-1]
+                resolved_toolset = toolset or getattr(module, "__toolset__", None) or module.__name__.split(".")[-1]  # set by toolset()
                 _registry.register_toolset(namespace_name, resolved_toolset, None)
                 _registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
                 return wrapped
             namespace_name = cast(str, namespace_name)
-            resolved_toolset = toolset or getattr(module, "__toolset__", None)
+            resolved_toolset = toolset or getattr(module, "__toolset__", None)  # set by toolset()
             if resolved_toolset:
                 _registry.register_toolset(namespace_name, resolved_toolset, None)
                 _registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
@@ -469,23 +419,23 @@ def toolset(name: str | None = None, *, _registry: Registry = registry):
         caller_module = _sys.modules.get(frame.f_globals["__name__"])
         if caller_module is not None:
             caller_module.__toolset__ = name
-            ns = getattr(caller_module, "__namespace__", None)
+            ns = getattr(caller_module, "__namespace__", None)  # set by @namespace decorator
             if ns:
                 _registry.register_toolset(ns, name, None)
 
     def wrap(cls: type) -> type:
-        tools = [n for n in dir(cls) if not n.startswith("_") and getattr(getattr(cls, n), "__is_tool__", False)]
+        tools = [n for n in dir(cls) if not n.startswith("_") and getattr(getattr(cls, n), "__is_tool__", False)]  # @tool-decorated methods
         toolset_name = name or cls.__name__
         from typing import cast
 
         module = _sys.modules[cls.__module__]
-        ns = getattr(module, "__namespace__", None)
+        ns = getattr(module, "__namespace__", None)  # set by @namespace decorator
         if not ns:
             parent_ns = None
             if "." in module.__name__:
                 parent_module = _sys.modules.get(module.__name__.rsplit(".", 1)[0])
                 if parent_module:
-                    parent_ns = getattr(parent_module, "__namespace__", None)
+                    parent_ns = getattr(parent_module, "__namespace__", None)  # set by @namespace decorator
             ns = parent_ns or module.__name__
             module.__namespace__ = ns
             _registry.register_namespace(ns, module)
@@ -502,13 +452,16 @@ def toolset(name: str | None = None, *, _registry: Registry = registry):
 
         _registry.register_toolset(ns, toolset_name, cls)
         for t in tools:
-            _registry.register_tool(ns, toolset_name, getattr(cls, t).__tool_name__, getattr(cls, t))
+            tool_attr = getattr(cls, t)  # @tool-decorated method
+            _registry.register_tool(ns, toolset_name, tool_attr.__tool_name__, tool_attr)
 
         cls.man = classmethod(lambda c: _registry.get_toolset(ns, toolset_name).man())
         return cls
 
     return wrap
 
+
+# ── Manual doc helpers ────────────────────────────────────────────────
 
 def manual_list_namespaces(registry_override: Registry | None = None) -> list[str]:
     _load_infra(registry_override=registry_override)
@@ -559,10 +512,7 @@ def manual_docs(
     )
 
 
-def _infer_sdk_type(entry: Any) -> str:
-    source = entry.source or ""
-    return "grpc" if source.lower().endswith(".proto") else "openapi"
-
+# ── Internal helpers for combined_docs ────────────────────────────────
 
 def _append_tool_doc(lines: list[str], tool: ToolModel) -> None:
     lines.append(f"### {tool.name}")
@@ -573,40 +523,17 @@ def _append_tool_doc(lines: list[str], tool: ToolModel) -> None:
     lines.append("")
 
 
-def _append_toolset_docs(lines: list[str], toolset: ToolsetModel) -> None:
-    lines.append(f"## {toolset.name}")
-    if toolset.docmodel.description:
-        lines.append(toolset.docmodel.description)
-    lines.append("")
-    for tool in sorted(toolset.tools.values(), key=lambda item: item.name):
-        _append_tool_doc(lines, tool)
-
-
 def _tool_filter_match(tool_filter: str, tool: ToolModel | InfraToolDoc) -> bool:
-    """Check if a tool matches the given filter string.
-
-    Args:
-        tool_filter: Filter string (tool name or toolset.tool pattern)
-        tool: Tool object to check (ToolModel or InfraToolDoc)
-
-    Returns:
-        True if the tool matches the filter, False otherwise
-    """
+    """Check if a tool matches the given filter string."""
     name = tool.name
     toolset = tool.toolset or ""
 
-    # Direct name match
     if name == tool_filter:
         return True
-
-    # Match toolset.name pattern
     if toolset and name and tool_filter in {toolset, f"{toolset}.{name}"}:
         return True
-
-    # Match the last part of a dotted name
     if "." in name and name.split(".")[-1] == tool_filter:
         return True
-
     return False
 
 
@@ -624,69 +551,7 @@ def _get_infra_tools(namespace: str, registry_override: Registry | None = None) 
     return tools
 
 
-def _tool_to_json_schema(tool: ToolModel) -> dict[str, Any]:
-    """Convert ToolModel to JSON schema format for MCP/function calls."""
-    import inspect
-    from typing import get_type_hints
-
-    schema: dict[str, Any] = {
-        "name": tool.name,
-        "description": tool.docmodel.description or tool.name,
-    }
-
-    # Try to extract parameter schema from function signature
-    try:
-        sig = inspect.signature(tool.func)
-        type_hints = get_type_hints(tool.func) if hasattr(tool.func, "__annotations__") else {}
-
-        properties: dict[str, Any] = {}
-        required: list[str] = []
-
-        for param_name, param in sig.parameters.items():
-            if param_name in {"self", "cls"}:
-                continue
-
-            param_schema: dict[str, Any] = {}
-
-            # Get type from type hints
-            if param_name in type_hints:
-                param_type = type_hints[param_name]
-                type_name = getattr(param_type, "__name__", str(param_type))
-
-                # Map Python types to JSON schema types
-                type_mapping = {
-                    "int": "integer",
-                    "float": "number",
-                    "str": "string",
-                    "bool": "boolean",
-                    "list": "array",
-                    "dict": "object",
-                }
-                param_schema["type"] = type_mapping.get(type_name, "string")
-            else:
-                param_schema["type"] = "string"
-
-            # Check if parameter is required
-            if param.default == inspect.Parameter.empty:
-                required.append(param_name)
-            else:
-                param_schema["default"] = param.default
-
-            properties[param_name] = param_schema
-
-        if properties:
-            schema["parameters"] = {
-                "type": "object",
-                "properties": properties,
-            }
-            if required:
-                schema["parameters"]["required"] = required
-    except Exception:
-        # If we can't extract schema, just include basic info
-        pass
-
-    return schema
-
+# ── Combined docs ─────────────────────────────────────────────────────
 
 def combined_docs(
     infra: InfraManager | None = None,
@@ -700,7 +565,6 @@ def combined_docs(
 
     # Add MTP runtime prompt when full mode is enabled
     if full and tool is None:
-        from pathlib import Path
         prompt_file = Path(__file__).parent.parent / "runtime" / "prompt.md"
         if prompt_file.exists():
             prompt_content = prompt_file.read_text(encoding="utf-8").strip()
@@ -713,7 +577,6 @@ def combined_docs(
     resolved_registry = _resolve_registry(registry_override)
     mtp_ns = resolved_registry.get_namespace("mtp")
     if mtp_ns:
-        # Collect all tools from non-runtime toolsets and namespace-level tools
         all_mtp_tools: list[ToolModel] = []
         non_runtime_toolsets = {
             ts_name: ts for ts_name, ts in mtp_ns.toolsets.items() if ts_name != "runtime"
@@ -738,7 +601,6 @@ def combined_docs(
                     lines.append(runtime_toolset.docmodel.description)
                 lines.append("")
 
-            # Render each non-runtime toolset
             for ts_name in sorted(non_runtime_toolsets):
                 ts = non_runtime_toolsets[ts_name]
                 ts_tools = list(ts.tools.values())
@@ -746,9 +608,13 @@ def combined_docs(
                     ts_tools = [t for t in ts_tools if _tool_filter_match(tool, t)]
                 if not ts_tools and tool is not None:
                     continue
-                _append_toolset_docs(lines, ts)
+                lines.append(f"## {ts.name}")
+                if ts.docmodel.description:
+                    lines.append(ts.docmodel.description)
+                lines.append("")
+                for t in sorted(ts.tools.values(), key=lambda item: item.name):
+                    _append_tool_doc(lines, t)
 
-            # Namespace-level tools (not in any toolset)
             ns_tools = list(mtp_ns.tools.values())
             if tool is not None:
                 ns_tools = [t for t in ns_tools if _tool_filter_match(tool, t)]
@@ -819,7 +685,7 @@ def combined_docs(
         desc = entry.description or f"path: {entry.path}"
         module_name = entry.module or name_module(entry.name)
         module = sys.modules.get(module_name)
-        ns_name = getattr(module, "__namespace__", module_name) if module else module_name
+        ns_name = getattr(module, "__namespace__", module_name) if module else module_name  # set by @namespace decorator
         tools = _get_infra_tools(ns_name, registry_override=registry_override)
         if tool is not None:
             tools = [t for t in tools if _tool_filter_match(tool, t)]
@@ -880,6 +746,8 @@ def combined_docs(
 
     return "\n".join(lines).strip()
 
+
+# ── MCP doc helpers ───────────────────────────────────────────────────
 
 def _get_mcp_entry(namespace_name: str, infra: InfraManager) -> Any | None:
     for entry in infra.mcps:
@@ -967,254 +835,7 @@ def mcp_docs(
     return "\n".join(section for section in sections if section is not None)
 
 
-_OPENAPI_HTTP_METHODS = ("get", "post", "put", "delete", "patch", "options", "head", "trace")
-_OPENAPI_SPEC_CACHE: dict[str, dict[str, Any]] = {}
-
-
-def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
-    text = raw.strip()
-    if suffix and suffix.lower() == ".json":
-        data = json.loads(text) if text else {}
-    elif text.startswith("{") or text.startswith("["):
-        data = json.loads(text)
-    else:
-        data = yaml.safe_load(text) or {}
-    if not isinstance(data, dict):
-        raise ValueError("OpenAPI spec must be a JSON/YAML object")
-    return data
-
-
-def _load_openapi_spec(source: str) -> dict[str, Any]:
-    if source in _OPENAPI_SPEC_CACHE:
-        return _OPENAPI_SPEC_CACHE[source]
-    parsed = urlparse(source)
-    scheme = parsed.scheme.lower()
-    if scheme in {"http", "https"}:
-        response = httpx.get(source, timeout=60)
-        response.raise_for_status()
-        suffix = Path(parsed.path).suffix.lower()
-        spec = _parse_openapi_text(response.text, suffix=suffix)
-    elif scheme == "file":
-        if parsed.netloc not in {"", "."}:
-            raise ValueError("file URL must be local (file://...)")
-        local_raw = parsed.path
-        if parsed.netloc == ".":
-            local_raw = local_raw.lstrip("/")
-        elif len(local_raw) >= 3 and local_raw[2] == ":":
-            local_raw = local_raw.lstrip("/")
-        local_path = Path(url2pathname(local_raw))
-        spec_path = find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
-        spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
-    elif not scheme:
-        local_path = Path(source)
-        spec_path = find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
-        spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
-    else:
-        raise ValueError("source must be a URL (http/https) or file URL (file://...)")
-
-    _OPENAPI_SPEC_CACHE[source] = spec
-    return spec
-
-
-def _openapi_tag_descriptions(spec: dict[str, Any]) -> dict[str, str]:
-    tags = spec.get("tags") or []
-    descriptions: dict[str, str] = {}
-    for tag in tags:
-        if not isinstance(tag, dict):
-            continue
-        name = tag.get("name")
-        desc = tag.get("description")
-        if isinstance(name, str) and isinstance(desc, str) and desc:
-            descriptions[name] = desc
-    return descriptions
-
-
-def _safe_identifier(value: str) -> str:
-    normalized = re.sub(r"[^0-9A-Za-z_]+", "_", value).strip("_")
-    if not normalized:
-        return "operation"
-    if normalized[0].isdigit():
-        normalized = f"op_{normalized}"
-    return normalized.lower()
-
-
-def _operation_fallback_name(method: str, path: str) -> str:
-    cleaned = path.replace("{", "").replace("}", "")
-    return _safe_identifier(f"{method}_{cleaned}")
-
-
-def _collect_param_names(param_defs: list[dict[str, Any]] | None) -> list[str]:
-    names: list[str] = []
-    for param in param_defs or []:
-        if not isinstance(param, dict):
-            continue
-        name = param.get("name")
-        if isinstance(name, str) and name:
-            names.append(name)
-    return names
-
-
-def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    operations: list[dict[str, Any]] = []
-    paths = spec.get("paths") or {}
-    if not isinstance(paths, dict):
-        return operations
-    for path, item in paths.items():
-        if not isinstance(item, dict):
-            continue
-        path_params = _collect_param_names(item.get("parameters"))
-        for method in _OPENAPI_HTTP_METHODS:
-            operation = item.get(method)
-            if not isinstance(operation, dict):
-                continue
-            tags = operation.get("tags") or ["default"]
-            if not isinstance(tags, list) or not tags:
-                tags = ["default"]
-            op_id = operation.get("operationId")
-            name = op_id if isinstance(op_id, str) and op_id else _operation_fallback_name(method, path)
-            op_params = path_params + _collect_param_names(operation.get("parameters"))
-            if operation.get("requestBody"):
-                op_params.append("body")
-            operations.append(
-                {
-                    "name": _safe_identifier(name),
-                    "method": method,
-                    "path": path,
-                    "tags": [t for t in tags if isinstance(t, str) and t] or ["default"],
-                    "summary": operation.get("summary") or "",
-                    "description": operation.get("description") or "",
-                    "params": op_params,
-                }
-            )
-    return operations
-
-
-def _operation_signature(name: str, params: list[str]) -> str:
-    safe_params = [_safe_identifier(p) for p in params]
-    args = ", ".join([p for p in safe_params if p])
-    return f"def {name}({args})"
-
-
-def _openapi_tool_docs(entry: OpenApiInfra) -> list[InfraToolDoc]:
-    if (entry.type or _infer_sdk_type(entry)) != "openapi":
-        return []
-    spec = _load_openapi_spec(entry.source)
-    operations = _iter_openapi_operations(spec)
-    tools: list[InfraToolDoc] = []
-    for op in operations:
-        description_parts = [f"{op['method'].upper()} {op['path']}"]
-        if op["summary"]:
-            description_parts.append(op["summary"])
-        if op["description"]:
-            description_parts.append(op["description"])
-        description = "\n\n".join(description_parts)
-        signature = _operation_signature(op["name"], op["params"])
-        for tag in op["tags"]:
-            tools.append(
-                InfraToolDoc(
-                    name=op["name"],
-                    toolset=tag,
-                    description=description,
-                    signature=signature,
-                )
-            )
-    return tools
-
-
-def openapi_list_namespaces(infra: InfraManager | None = None) -> list[str]:
-    infra = infra or load_infra()
-    names: set[str] = set()
-    for entry in infra.sdks:
-        if not entry.name:
-            continue
-        entry_type = entry.type or _infer_sdk_type(entry)
-        if entry_type != "openapi":
-            continue
-        names.add(entry.name)
-    return sorted(names)
-
-
-def openapi_list_toolsets(namespace_name: str, infra: InfraManager | None = None) -> list[str]:
-    entry = (infra or load_infra()).get(namespace_name)
-    if not isinstance(entry, OpenApiInfra):
-        return []
-    if (entry.type or _infer_sdk_type(entry)) != "openapi":
-        return []
-    spec = _load_openapi_spec(entry.source)
-    tag_descriptions = _openapi_tag_descriptions(spec)
-    operations = _iter_openapi_operations(spec)
-    tags = [tag for tag in tag_descriptions.keys()]
-    tags.extend({tag for op in operations for tag in op["tags"] if tag not in tag_descriptions})
-    if not tags and operations:
-        return ["default"]
-    return sorted(set(tags))
-
-
-def openapi_list_tools(namespace_name: str, toolset_name: str, infra: InfraManager | None = None) -> list[str]:
-    entry = (infra or load_infra()).get(namespace_name)
-    if not isinstance(entry, OpenApiInfra):
-        return []
-    if (entry.type or _infer_sdk_type(entry)) != "openapi":
-        return []
-    spec = _load_openapi_spec(entry.source)
-    operations = _iter_openapi_operations(spec)
-    tools = [op["name"] for op in operations if toolset_name in op["tags"]]
-    return sorted(set(tools))
-
-
-def openapi_docs(
-    namespace: str | None = None,
-    toolset: str | None = None,
-    tool: str | None = None,
-    infra: InfraManager | None = None,
-) -> str:
-    infra = infra or load_infra()
-    sections: list[str] = []
-    namespaces = [namespace] if namespace else openapi_list_namespaces(infra)
-    for ns in namespaces:
-        entry = infra.get(ns)
-        if not isinstance(entry, OpenApiInfra):
-            continue
-        if (entry.type or _infer_sdk_type(entry)) != "openapi":
-            continue
-        spec = _load_openapi_spec(entry.source)
-        info = spec.get("info") or {}
-        ns_desc = info.get("description") or info.get("title") or ""
-        sections.append(f"# {ns}")
-        if ns_desc:
-            sections.append(ns_desc)
-        sections.append("")
-
-        tag_descriptions = _openapi_tag_descriptions(spec)
-        operations = _iter_openapi_operations(spec)
-        toolsets = openapi_list_toolsets(ns, infra)
-        for ts_name in toolsets:
-            if toolset and ts_name != toolset:
-                continue
-            sections.append(f"## {ts_name}")
-            ts_desc = tag_descriptions.get(ts_name, "")
-            if ts_desc:
-                sections.append(ts_desc)
-                sections.append("")
-            for op in operations:
-                if ts_name not in op["tags"]:
-                    continue
-                if tool and op["name"] != tool:
-                    continue
-                sections.append(f"### {op['name']}")
-                sections.append(_md_code(_operation_signature(op["name"], op["params"])))
-                description_parts = [f"{op['method'].upper()} {op['path']}"]
-                if op["summary"]:
-                    description_parts.append(op["summary"])
-                if op["description"]:
-                    description_parts.append(op["description"])
-                description = "\n\n".join(description_parts)
-                if description:
-                    sections.append(description)
-                sections.append("")
-            sections.append("")
-    return "\n".join(s for s in sections if s is not None)
-
+# ── DocGenerator plugin system ────────────────────────────────────────
 
 class DocGenerator(BaseModel):
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)

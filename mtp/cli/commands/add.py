@@ -32,7 +32,7 @@ from mtp.core.python_tools import (
     store_path,
 )
 from mtp.core.utils import split_cmd
-from mtp.infra.registry import (
+from mtp.infra.models import (
     CmdInfra,
     CmdTool,
     McpInfra,

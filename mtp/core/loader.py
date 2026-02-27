@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from mtp.infra.registry import InfraManager, Registry, load_infra, registry as _default_registry
+from mtp.infra.models import InfraManager, load_infra
+from mtp.infra.registry import Registry, registry as _default_registry
 from mtp.core.python_tools import load_tools
 from mtp.infra.cmd import load_cmds
 

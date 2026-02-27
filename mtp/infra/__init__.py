@@ -1,5 +1,10 @@
 """
 Infra configuration and manager helpers (infra.yaml).
+
+Configuration models (InfraManager, McpInfra, etc.) live in ``mtp.infra.models``.
+Tool hierarchy models (Registry, DocModel, etc.) live in ``mtp.infra.registry``.
+This module provides runtime helpers: registry switching, context-local registries,
+and infra overrides.
 """
 
 from __future__ import annotations
@@ -7,43 +12,11 @@ from __future__ import annotations
 import os
 from contextvars import ContextVar, Token
 from pathlib import Path
-from typing import Optional
 
-from .registry import (
-    InfraConfig,
-    OpenApiInfra,
-    PythonInfra,
-    McpInfra,
-    CmdInfra,
-    CmdTool,
-    CmdToolEntry,
-    InfraItem,
-    InfraManager,
-    Registry,
-    load_infra,
-    save_infra,
-    REGISTRY_PATH_DEFAULT,
-    resolve_infra_path,
-    MTP_ROOT,
-    registry as _default_registry,
-)
+from .models import InfraManager, load_infra
+from .registry import Registry, registry as _default_registry
 
 __all__ = [
-    "InfraConfig",
-    "OpenApiInfra",
-    "PythonInfra",
-    "McpInfra",
-    "CmdInfra",
-    "CmdTool",
-    "CmdToolEntry",
-    "InfraItem",
-    "InfraManager",
-    "Registry",
-    "load_infra",
-    "save_infra",
-    "REGISTRY_PATH_DEFAULT",
-    "resolve_infra_path",
-    "MTP_ROOT",
     "registry",
     "use_registry",
     "get_registry",
@@ -88,7 +61,6 @@ def get_registry() -> Registry:
     return registry
 
 
-
 def use_infra(infra: InfraManager | None) -> None:
     global _infra_override
     _infra_override = infra
@@ -97,17 +69,11 @@ def use_infra(infra: InfraManager | None) -> None:
 def get_infra() -> InfraManager:
     if _infra_override is not None:
         return _infra_override
-    infra_file = _infra_file()
-    return load_infra(infra_file) if infra_file else load_infra()
+    infra_path = os.getenv("MTP_INFRA") or os.getenv("MTP_INFRA_PATH")
+    return load_infra(Path(infra_path)) if infra_path else load_infra()
 
 
 def clear_overrides() -> None:
     global registry, _infra_override
     registry = _DEFAULT_REGISTRY
     _infra_override = None
-
-
-
-def _infra_file() -> Path | None:
-    infra_path = os.getenv("MTP_INFRA") or os.getenv("MTP_INFRA_PATH")
-    return Path(infra_path) if infra_path else None

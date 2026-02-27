@@ -8,7 +8,7 @@ from pathlib import Path
 
 import typer
 
-from mtp.infra.registry import load_infra, save_infra
+from mtp.infra.models import load_infra, save_infra
 
 from ..shared import console, fail, resolve_infra_path
 from ..utils import show_header, infra_root, sdk_root, cleanup_paths
