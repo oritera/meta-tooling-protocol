@@ -8,7 +8,6 @@ import os
 import shlex
 from pathlib import Path
 from typing import List, Optional, Tuple, Literal
-from urllib.parse import urlparse
 
 from mtp.runtime import BlockingInput, BlockingOutput, Instance, ensure_instance
 
@@ -17,6 +16,7 @@ __all__ = [
     "resolve_instance",
     "exec_blocking",
     "exec_blocking_with_instance",
+    "exec_blocking_sync",
     "exec_code",
     # openapi helpers
     "find_openapi_spec_file",
@@ -34,7 +34,7 @@ def resolve_instance(instance: Optional[Instance], *, use_context: bool) -> Inst
     return instance or Instance()
 
 
-def exec_blocking(
+async def exec_blocking(
     request: BlockingInput,
     instance: Optional[Instance],
     *,
@@ -42,10 +42,10 @@ def exec_blocking(
     set_notebook: bool,
 ) -> BlockingOutput:
     active = resolve_instance(instance, use_context=use_context)
-    return exec_blocking_with_instance(request, active, set_notebook=set_notebook)
+    return await exec_blocking_with_instance(request, active, set_notebook=set_notebook)
 
 
-def exec_blocking_with_instance(
+async def exec_blocking_with_instance(
     request: BlockingInput,
     instance: Instance,
     *,
@@ -53,10 +53,24 @@ def exec_blocking_with_instance(
 ) -> BlockingOutput:
     if set_notebook and request.notebook_path:
         instance.set_notebook_path(request.notebook_path)
-    return instance.exec(code=request.code)
+    return await instance.exec(code=request.code)
 
 
-def exec_code(
+def exec_blocking_sync(
+    request: BlockingInput,
+    instance: Optional[Instance],
+    *,
+    use_context: bool,
+    set_notebook: bool,
+) -> BlockingOutput:
+    """Sync compatibility wrapper for exec_blocking()."""
+    active = resolve_instance(instance, use_context=use_context)
+    if set_notebook and request.notebook_path:
+        active.set_notebook_path(request.notebook_path)
+    return active.exec_sync(code=request.code)
+
+
+async def exec_code(
     *,
     code: str,
     instance: Optional[Instance],
@@ -65,7 +79,7 @@ def exec_code(
     set_notebook: bool,
 ) -> BlockingOutput:
     request = BlockingInput(code=code, notebook_path=notebook_path)
-    return exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook)
+    return await exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook)
 
 
 def find_openapi_spec_file(spec_root: Path) -> Path:
@@ -86,7 +100,7 @@ def find_openapi_spec_file(spec_root: Path) -> Path:
 
 
 def infer_api_type(source: str) -> Literal["openapi", "grpc"]:
-    parsed = urlparse(source)
+    parsed = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(source)
     path = parsed.path if parsed.scheme else source
     suffix = Path(path).suffix.lower()
     return "grpc" if suffix == ".proto" else "openapi"
