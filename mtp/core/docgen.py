@@ -370,6 +370,7 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
         wrapped = async_wrapped if inspect.iscoroutinefunction(func) else sync_wrapped
         wrapped.__tool_name__ = tool_name
         wrapped.__is_tool__ = True
+        wrapped.__is_async__ = inspect.iscoroutinefunction(func)
         wrapped.__docmodel__ = doc_model
         wrapped.__doc__ = doc_model.man(tool_name)
         wrapped.man = lambda: doc_model.man(tool_name)

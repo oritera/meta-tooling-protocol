@@ -197,11 +197,8 @@ async def _list_tools_async(entry: McpInfra) -> list[ToolInfo]:
 
 
 def _run_sync(coro):
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    raise MCPClientError("Cannot run MCP client in an active event loop.")
+    from mtp.core.aio import run_sync
+    return run_sync(coro)
 
 
 def list_tools_sync(entry: McpInfra) -> list[ToolInfo]:

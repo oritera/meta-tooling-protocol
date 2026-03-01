@@ -63,11 +63,14 @@ def exec_blocking_sync(
     use_context: bool,
     set_notebook: bool,
 ) -> BlockingOutput:
-    """Sync compatibility wrapper for exec_blocking()."""
-    active = resolve_instance(instance, use_context=use_context)
-    if set_notebook and request.notebook_path:
-        active.set_notebook_path(request.notebook_path)
-    return active.exec_sync(code=request.code)
+    """Sync compatibility wrapper for exec_blocking().
+
+    Uses the shared background loop (not ``run_sync``) so that the
+    ``asyncio.Lock`` inside ``Instance.exec()`` is never used across
+    different event loops.
+    """
+    from mtp.core.aio import _run_on_bg_loop
+    return _run_on_bg_loop(exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook))
 
 
 async def exec_code(
