@@ -4,8 +4,7 @@ Runtime primitives for MTP.
 
 from __future__ import annotations
 
-import traceback
-import inspect
+import asyncio
 from contextvars import ContextVar, Token
 from pathlib import Path
 import sys
@@ -44,7 +43,7 @@ __all__ = [
 _current_instance: ContextVar[Optional["Instance"]] = ContextVar("mtp_instance", default=None)
 _global_heap: Dict[str, Any] = {}
 _heap_locks: Dict[str, threading.Lock] = {}
-_shell_lock = threading.Lock()
+_async_shell_lock = asyncio.Lock()
 
 
 def _lock_for(key: str) -> threading.Lock:
@@ -186,6 +185,8 @@ class Instance(BaseModel):
             sys.path.insert(0, cwd)
         if self._shell is None:
             self._shell = InteractiveShell.instance()
+        # Enable autoawait so `await` works inside cells
+        self._shell.autoawait = True
         self._user_ns = dict(self._shell.user_ns)
         if self.notebook_path:
             self._load_notebook()
@@ -238,14 +239,28 @@ class Instance(BaseModel):
                     continue
                 self.builtins.setdefault(t_name, t_model.func)
 
-        # Toolset-level tools
+        # Toolset-level tools — instantiate class and bind methods
+        toolset_instances: dict[type, object] = {}
         for ts_name, ts_model in ns.toolsets.items():
             if toolsets is not None and ts_name not in toolsets:
                 continue
             for t_name, t_model in ts_model.tools.items():
                 if tools_set is not None and t_name not in tools_set:
                     continue
-                self.builtins.setdefault(t_name, t_model.func)
+                func = t_model.func
+                # If toolset has a class, bind the method to an instance
+                if ts_model.obj is not None and hasattr(func, '__get__'):
+                    cls = ts_model.obj
+                    inst = toolset_instances.get(cls)
+                    if inst is None:
+                        try:
+                            inst = cls()
+                        except Exception:
+                            inst = None
+                        toolset_instances[cls] = inst
+                    if inst is not None:
+                        func = func.__get__(inst, cls)
+                self.builtins.setdefault(t_name, func)
 
         return self
 
@@ -349,7 +364,7 @@ class Instance(BaseModel):
             ))
         return outputs
 
-    def exec(
+    async def exec(
         self,
         *,
         code: str,
@@ -382,13 +397,13 @@ class Instance(BaseModel):
         stderr_text = ""
         error: Optional[BaseException] = None
         try:
-            with _shell_lock:
+            async with _async_shell_lock:
                 saved_ns = shell.user_ns
                 shell.user_ns = self._user_ns
                 try:
                     try:
                         with capture_output() as captured:
-                            exec_result = shell.run_cell(code, store_history=True)
+                            exec_result = await shell.run_cell_async(code, store_history=True)
                         error = exec_result.error_in_exec or exec_result.error_before_exec
                         stdout_text = captured.stdout
                         stderr_text = captured.stderr
@@ -431,7 +446,21 @@ class Instance(BaseModel):
 
         return output
 
-
+    def exec_sync(
+        self,
+        *,
+        code: str,
+        builtins: Optional[Dict[str, Any]] = None,
+    ) -> BlockingOutput:
+        """Sync compatibility wrapper for exec()."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.exec(code=code, builtins=builtins))
+        # Already in async context — use thread pool
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, self.exec(code=code, builtins=builtins)).result()
 
 
 def get_instance() -> Optional[Instance]:

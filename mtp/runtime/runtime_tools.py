@@ -36,7 +36,7 @@ class RuntimeTools:
     """Runtime helpers exposed for docs and in-process use."""
 
     @tool(name="python_exec")
-    def exec(
+    async def exec(
         self,
         code: str,
         timeout: int = 30,
@@ -48,7 +48,7 @@ class RuntimeTools:
         Examples:
             code = "x = 1\\nresult = x + 1"
         """
-        return exec_code(
+        return await exec_code(
             code=code,
             instance=None,
             notebook_path=notebook_path,

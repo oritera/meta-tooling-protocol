@@ -14,11 +14,11 @@ from .help import exec_description
 __all__ = ["APIAdapter"]
 
 
-def _execute(
+async def _execute(
     request: BlockingInput,
     instance: Optional[Instance],
 ) -> BlockingOutput:
-    return exec_blocking(
+    return await exec_blocking(
         request,
         instance,
         use_context=False,
@@ -78,6 +78,6 @@ class APIAdapter:
         async def python_exec_mtp(request: BlockingInput) -> BlockingOutput:
             instance_id = request.instance_id or "default"
             instance = _get_instance(instance_id, notebook_path=request.notebook_path)
-            return _execute(request, instance)
+            return await _execute(request, instance)
 
         return app

@@ -29,6 +29,8 @@ dependencies = [
 api = ["fastapi>=0.110.0", "uvicorn>=0.30.0"]
 langchain = ["langchain-core>=0.2.0"]
 mcp = ["fastmcp>=2.0.0", "mcp>=1.25.0"]
+browser = ["playwright>=1.40"]
+screenshot = ["mss>=9.0"]
 all = [
     "fastapi>=0.110.0",
     "uvicorn>=0.30.0",

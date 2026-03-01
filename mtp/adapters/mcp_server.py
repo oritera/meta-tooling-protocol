@@ -104,11 +104,11 @@ class MCPAdapter:
         descriptions = tool_descriptions(registry=self._registry)
         registered: set[str] = set()
 
-        def python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
+        async def python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
             active = resolve_instance(self._instance, use_context=True)
             self._instance = active
             request = BlockingInput(code=code, notebook_path=notebook_path)
-            return exec_blocking_with_instance(request, active, set_notebook=True)
+            return await exec_blocking_with_instance(request, active, set_notebook=True)
 
         tool(name="python_exec", description=descriptions["python_exec"])(python_exec)
         registered.add("python_exec")

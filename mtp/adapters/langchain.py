@@ -8,7 +8,7 @@ from typing import Optional
 
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.infra.registry import Registry
-from mtp.core.utils import exec_blocking
+from mtp.core.utils import exec_blocking_sync
 from .help import exec_description, tool_descriptions
 
 __all__ = ["LangchainAdapter"]
@@ -18,7 +18,7 @@ def _execute(
     request: BlockingInput,
     instance: Optional[Instance],
 ) -> BlockingOutput:
-    return exec_blocking(
+    return exec_blocking_sync(
         request,
         instance,
         use_context=True,
