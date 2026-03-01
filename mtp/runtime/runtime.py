@@ -452,15 +452,15 @@ class Instance(BaseModel):
         code: str,
         builtins: Optional[Dict[str, Any]] = None,
     ) -> BlockingOutput:
-        """Sync compatibility wrapper for exec()."""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(self.exec(code=code, builtins=builtins))
-        # Already in async context — use thread pool
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, self.exec(code=code, builtins=builtins)).result()
+        """Sync compatibility wrapper for exec().
+
+        Always routes through the shared background loop so that the
+        module-level ``_async_shell_lock`` (an ``asyncio.Lock``) is
+        never used across different event loops — which would deadlock
+        under concurrent calls.
+        """
+        from mtp.core.aio import _run_on_bg_loop
+        return _run_on_bg_loop(self.exec(code=code, builtins=builtins))
 
 
 def get_instance() -> Optional[Instance]:

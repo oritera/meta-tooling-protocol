@@ -102,6 +102,7 @@ class ToolModel(BaseModel):
     namespace: str = ""
     toolset: str = ""
     func: Callable[..., Any] = Field(exclude=True)
+    is_async: bool = False
     docmodel: DocModel = Field(default_factory=DocModel)
 
     @property
@@ -114,6 +115,20 @@ class ToolModel(BaseModel):
 
     def man(self) -> str:
         return self.docmodel.man(self.name)
+
+    async def acall(self, *args: Any, **kwargs: Any) -> Any:
+        """Async dispatch: sync tools run in threadpool, async tools are awaited."""
+        if self.is_async:
+            return await self.func(*args, **kwargs)
+        from mtp.core.aio import run_in_threadpool
+        return await run_in_threadpool(self.func, *args, **kwargs)
+
+    def call(self, *args: Any, **kwargs: Any) -> Any:
+        """Sync dispatch: async tools use run_sync, sync tools are called directly."""
+        if not self.is_async:
+            return self.func(*args, **kwargs)
+        from mtp.core.aio import run_sync
+        return run_sync(self.func(*args, **kwargs))
 
 
 class ToolsetModel(BaseModel):
@@ -223,15 +238,19 @@ class Registry:
         self._register_tool_explicit(namespace_name, toolset_name, name, func)
 
     def _register_tool_explicit(self, namespace_name: str, toolset_name: str, name: str, func: Callable[..., Any]) -> None:
+        from mtp.core.aio import is_async_callable
+
         self.register_namespace(namespace_name, None)
         if toolset_name not in self._namespaces[namespace_name].toolsets:
             self.register_toolset(namespace_name, toolset_name, None)
         docmodel = getattr(func, "__docmodel__", DocModel(description=name))  # decorator-set attr
+        is_async = getattr(func, "__is_async__", is_async_callable(func))
         self._namespaces[namespace_name].toolsets[toolset_name].tools[name] = ToolModel(
             name=name,
             namespace=namespace_name,
             toolset=toolset_name,
             func=func,
+            is_async=is_async,
             docmodel=docmodel
         )
 
@@ -266,13 +285,17 @@ class Registry:
             self.register_namespace_tool(namespace_name, tool_name, func)
 
     def register_namespace_tool(self, namespace_name: str, name: str, func: Callable[..., Any]) -> None:
+        from mtp.core.aio import is_async_callable
+
         self.register_namespace(namespace_name, None)
         docmodel = getattr(func, "__docmodel__", DocModel(description=name))  # decorator-set attr
+        is_async = getattr(func, "__is_async__", is_async_callable(func))
         self._namespaces[namespace_name].tools[name] = ToolModel(
             name=name,
             namespace=namespace_name,
             toolset="",
             func=func,
+            is_async=is_async,
             docmodel=docmodel
         )
 
