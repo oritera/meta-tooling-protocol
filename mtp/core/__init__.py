@@ -1,9 +1,12 @@
 """
 MTP core runtime and doc helpers.
 
-Use Instance.exec to run Python in a persistent context. Assign the final value
-to `result` to return structured data. The context persists per instance.
-Use notebook_path to persist outputs to an .ipynb file.
+python_exec is a persistent stateful Python runtime. Your session has MEMORY:
+- Variables, objects, and imports persist across all python_exec calls.
+- The heap (heap["key"]) is shared working memory accessible everywhere.
+- Assign to `result` to return structured data to the caller.
+- Use notebook_path to persist outputs to an .ipynb file.
+- Build solutions incrementally: define in one call, use in the next.
 
 How to read this doc (for AI):
 - The document has two top-level sections: `mtp` and `infra`.
@@ -146,7 +149,7 @@ __all__ = [
 
 
 def mcp_api_doc() -> str:
-    return "Execute Python code in a persistent runtime. Use `from mtp.tools import <tool>` to access registered tools."
+    return "Execute Python in a persistent stateful runtime. Variables and imports survive across calls. Use `from mtp.tools import <tool>` for registered tools. Assign to `result` to return data."
 
 
 def mtp_doc() -> str:
