@@ -100,6 +100,10 @@ def _copy_source_path(source: Path, target_root: Path) -> Path:
     return dest
 
 
+def _is_windows_path(source: str, scheme: str) -> bool:
+    return len(scheme) == 1 and len(source) >= 3 and source[1] == ":" and source[2] in {"\\", "/"}
+
+
 def _resolve_spec_path(api_type: Literal["openapi", "grpc"], source: str, sources_root: Path) -> Path:
     parsed = urlparse(source)
     scheme = parsed.scheme.lower()
@@ -121,7 +125,7 @@ def _resolve_spec_path(api_type: Literal["openapi", "grpc"], source: str, source
             local_raw = local_raw.lstrip("/")
         local_path = Path(url2pathname(local_raw))
         return _copy_source_path(local_path, sources_root)
-    if not scheme:
+    if not scheme or _is_windows_path(source, scheme):
         local_path = Path(source)
         return _copy_source_path(local_path, sources_root)
 

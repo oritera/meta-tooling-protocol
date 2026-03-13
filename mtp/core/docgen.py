@@ -54,7 +54,11 @@ __all__ = [
 ]
 
 def _resolve_registry(registry_override: Registry | None) -> Registry:
-    return registry_override or registry
+    if registry_override is not None:
+        return registry_override
+    from mtp.infra import get_registry
+
+    return get_registry()
 
 
 def render_sections(sections: list[tuple[str, str]]) -> str:
@@ -270,7 +274,7 @@ def iter_registered_tools(infra: InfraManager | None = None, registry_override: 
 def namespace(
     name: str | None = None,
     *,
-    _registry: Registry = registry,
+    _registry: Registry | None = None,
     _caller_module: str | None = None,
 ):
     import inspect as _inspect
@@ -292,13 +296,14 @@ def namespace(
     full_name = f"{parent_ns}.{name}" if parent_ns else name
     current_module = _sys.modules[caller_module]
     current_module.__namespace__ = full_name
-    _registry.register_namespace(full_name, current_module)
-    current_module.man = lambda: _registry.get_namespace(full_name).man()
+    resolved_registry = _resolve_registry(_registry)
+    resolved_registry.register_namespace(full_name, current_module)
+    current_module.man = lambda: resolved_registry.get_namespace(full_name).man(registry=resolved_registry)
 
     return full_name
 
 
-def tool(name: str | None = None, desc: str | None = None, *, toolset: str | None = None, _registry: Registry = registry):
+def tool(name: str | None = None, desc: str | None = None, *, toolset: str | None = None, _registry: Registry | None = None):
     from functools import wraps
     from typing import cast
 
@@ -335,8 +340,9 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
                         parent_ns = getattr(parent_module, "__namespace__", None)  # set by @namespace decorator
                 namespace_name = parent_ns or module.__name__
                 module.__namespace__ = namespace_name
-                _registry.register_namespace(namespace_name, module)
-                module.man = lambda: _registry.get_namespace(namespace_name).man()
+                resolved_registry = _resolve_registry(_registry)
+                resolved_registry.register_namespace(namespace_name, module)
+                module.man = lambda: resolved_registry.get_namespace(namespace_name).man(registry=resolved_registry)
 
             toolset_name = getattr(owner, "__toolset_name__", None) or owner.__name__  # set by prior @tool.__set_name__
             owner.__toolset_name__ = toolset_name
@@ -351,9 +357,10 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
             if not getattr(owner, "__docmodel__", None):  # set by prior @tool.__set_name__
                 owner.__docmodel__ = DocModel.from_docstring(owner.__doc__ or "", toolset_name)
 
-            _registry.register_toolset(namespace_name, toolset_name, owner)
-            _registry.register_tool(namespace_name, toolset_name, self._func.__tool_name__, self._func)
-            owner.man = classmethod(lambda c: _registry.get_toolset(namespace_name, toolset_name).man())
+            resolved_registry = _resolve_registry(_registry)
+            resolved_registry.register_toolset(namespace_name, toolset_name, owner)
+            resolved_registry.register_tool(namespace_name, toolset_name, self._func.__tool_name__, self._func)
+            owner.man = classmethod(lambda c: resolved_registry.get_toolset(namespace_name, toolset_name).man())
 
     def wrap(func: Callable[..., Any]):
         tool_name = name or func.__name__
@@ -380,23 +387,24 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
             import sys as _sys
 
             module = _sys.modules[func.__module__]
+            resolved_registry = _resolve_registry(_registry)
             namespace_name = getattr(module, "__namespace__", None)  # set by @namespace decorator
             if not namespace_name:
                 namespace_name = "mtp"
                 module.__namespace__ = namespace_name
-                _registry.register_namespace(namespace_name, module)
-                module.man = lambda: _registry.get_namespace(namespace_name).man()
+                resolved_registry.register_namespace(namespace_name, module)
+                module.man = lambda: resolved_registry.get_namespace(namespace_name).man(registry=resolved_registry)
                 resolved_toolset = toolset or getattr(module, "__toolset__", None) or module.__name__.split(".")[-1]  # set by toolset()
-                _registry.register_toolset(namespace_name, resolved_toolset, None)
-                _registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
+                resolved_registry.register_toolset(namespace_name, resolved_toolset, None)
+                resolved_registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
                 return wrapped
             namespace_name = cast(str, namespace_name)
             resolved_toolset = toolset or getattr(module, "__toolset__", None)  # set by toolset()
             if resolved_toolset:
-                _registry.register_toolset(namespace_name, resolved_toolset, None)
-                _registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
+                resolved_registry.register_toolset(namespace_name, resolved_toolset, None)
+                resolved_registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
             else:
-                _registry.register_namespace_tool(namespace_name, tool_name, wrapped)
+                resolved_registry.register_namespace_tool(namespace_name, tool_name, wrapped)
             return wrapped
         return _ToolDescriptor(wrapped)
 
@@ -408,7 +416,7 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
     return wrap
 
 
-def toolset(name: str | None = None, *, _registry: Registry = registry):
+def toolset(name: str | None = None, *, _registry: Registry | None = None):
     import inspect as _inspect
     import sys as _sys
 
@@ -422,7 +430,7 @@ def toolset(name: str | None = None, *, _registry: Registry = registry):
             caller_module.__toolset__ = name
             ns = getattr(caller_module, "__namespace__", None)  # set by @namespace decorator
             if ns:
-                _registry.register_toolset(ns, name, None)
+                _resolve_registry(_registry).register_toolset(ns, name, None)
 
     def wrap(cls: type) -> type:
         tools = [n for n in dir(cls) if not n.startswith("_") and getattr(getattr(cls, n), "__is_tool__", False)]  # @tool-decorated methods
@@ -430,6 +438,7 @@ def toolset(name: str | None = None, *, _registry: Registry = registry):
         from typing import cast
 
         module = _sys.modules[cls.__module__]
+        resolved_registry = _resolve_registry(_registry)
         ns = getattr(module, "__namespace__", None)  # set by @namespace decorator
         if not ns:
             parent_ns = None
@@ -439,8 +448,8 @@ def toolset(name: str | None = None, *, _registry: Registry = registry):
                     parent_ns = getattr(parent_module, "__namespace__", None)  # set by @namespace decorator
             ns = parent_ns or module.__name__
             module.__namespace__ = ns
-            _registry.register_namespace(ns, module)
-            module.man = lambda: _registry.get_namespace(ns).man()
+            resolved_registry.register_namespace(ns, module)
+            module.man = lambda: resolved_registry.get_namespace(ns).man(registry=resolved_registry)
         ns = cast(str, ns)
 
         cls.__toolset_name__ = toolset_name
@@ -449,14 +458,14 @@ def toolset(name: str | None = None, *, _registry: Registry = registry):
         cls.__docmodel__ = DocModel.from_docstring(cls.__doc__ or "", toolset_name)
 
         if toolset_name != cls.__name__:
-            _registry.remove_toolset(ns, cls.__name__)
+            resolved_registry.remove_toolset(ns, cls.__name__)
 
-        _registry.register_toolset(ns, toolset_name, cls)
+        resolved_registry.register_toolset(ns, toolset_name, cls)
         for t in tools:
             tool_attr = getattr(cls, t)  # @tool-decorated method
-            _registry.register_tool(ns, toolset_name, tool_attr.__tool_name__, tool_attr)
+            resolved_registry.register_tool(ns, toolset_name, tool_attr.__tool_name__, tool_attr)
 
-        cls.man = classmethod(lambda c: _registry.get_toolset(ns, toolset_name).man())
+        cls.man = classmethod(lambda c: resolved_registry.get_toolset(ns, toolset_name).man())
         return cls
 
     return wrap
@@ -506,9 +515,9 @@ def manual_docs(
         namespace = resolved_registry.get_namespace(namespace_name)
         if namespace is None:
             return f"Unknown namespace: {namespace_name}"
-        return namespace.man()
+        return namespace.man(registry=resolved_registry)
     return "\n\n".join(
-        resolved_registry.get_namespace(ns).man()
+        resolved_registry.get_namespace(ns).man(registry=resolved_registry)
         for ns in resolved_registry.list_namespaces()
     )
 
@@ -613,7 +622,7 @@ def combined_docs(
                 if ts.docmodel.description:
                     lines.append(ts.docmodel.description)
                 lines.append("")
-                for t in sorted(ts.tools.values(), key=lambda item: item.name):
+                for t in sorted(ts_tools, key=lambda item: item.name):
                     _append_tool_doc(lines, t)
 
             ns_tools = list(mtp_ns.tools.values())

@@ -228,6 +228,13 @@ class Registry:
     def register_toolset(self, namespace_name: str, name: str, obj: type | None) -> None:
         self.register_namespace(namespace_name, None)
         if name in self._namespaces[namespace_name].toolsets:
+            existing = self._namespaces[namespace_name].toolsets[name]
+            if obj and existing.obj is None:
+                existing.obj = obj
+            if obj and obj.__doc__ and (
+                not existing.docmodel.description or existing.docmodel.description == name
+            ):
+                existing.docmodel = DocModel.from_docstring(obj.__doc__, name)
             return
         docmodel = DocModel.from_docstring(obj.__doc__ if obj else "", name)
         self._namespaces[namespace_name].toolsets[name] = ToolsetModel(
