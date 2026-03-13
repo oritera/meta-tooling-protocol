@@ -90,7 +90,6 @@ MTP 支持多种 AI 框架，根据你的需求选择：
 | 框架 | 适用场景 | 集成方式 |
 |------|---------|---------|
 | **Pydantic AI** | 新项目、需要类型安全 | `PydanticAdapter().tool()` |
-| **LangChain** | 现有 LangChain 项目 | `LangchainAdapter().tools()` |
 | **Claude Code** | 交互式开发、原型验证 | `mtp mcp --aggregate` |
 | **OpenAI API** | 直接调用 OpenAI | `APIAdapter().app()` |
 
@@ -155,23 +154,6 @@ mtp mcp --aggregate
 - 交互式开发
 - 学习和实验
 - 无需编写代码即可使用所有工具
-
-### LangChain 集成
-
-适合现有 LangChain 项目：
-
-```python
-from langchain.agents import AgentExecutor, create_openai_functions_agent
-from langchain_openai import ChatOpenAI
-from mtp.adapters import LangchainAdapter
-
-tools = LangchainAdapter().tools()
-llm = ChatOpenAI(model="gpt-4")
-agent = create_openai_functions_agent(llm, tools, prompt)
-executor = AgentExecutor(agent=agent, tools=tools)
-
-result = executor.invoke({"input": "你的任务"})
-```
 
 ### 系统提示最佳实践
 
@@ -470,7 +452,7 @@ MTP 的核心价值在于**简化 AI 与工具的集成**：
 
 1. **统一接口**：一个 `python_exec` 工具访问所有 infra
 2. **自动学习**：AI 通过工具文档自动学习使用方法
-3. **多框架支持**：Pydantic AI、LangChain、Claude Code 等
+3. **多框架支持**：Pydantic AI、Claude Code、OpenAI API 等
 4. **生产就绪**：完整的部署和安全方案
 
 **下一步**：

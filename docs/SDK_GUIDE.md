@@ -29,14 +29,11 @@ pip install mtp
 # FastAPI 支持
 pip install mtp[api]
 
-# LangChain 支持
-pip install mtp[langchain]
-
 # MCP 支持
 pip install mtp[mcp]
 
 # 全部安装
-pip install mtp[api,langchain,mcp]
+pip install mtp[api,mcp]
 ```
 
 ---
@@ -440,18 +437,6 @@ adapter = PydanticAdapter()
 # 将工具转换为 Pydantic 模型用于验证
 ```
 
-### LangChain 适配器
-
-```python
-from mtp.adapters import LangchainAdapter
-
-adapter = LangchainAdapter()
-# 将工具转换为 LangChain 工具
-# 可用于 LangChain Agent
-```
-
----
-
 ## MCP 客户端
 
 MTP 提供 MCP 客户端用于调用外部 MCP 服务器。
@@ -556,5 +541,4 @@ asyncio.run(main())
 | `APIAdapter` | FastAPI 适配器 |
 | `MCPAdapter` | MCP 服务器适配器 |
 | `PydanticAdapter` | Pydantic 适配器 |
-| `LangchainAdapter` | LangChain 适配器 |
 

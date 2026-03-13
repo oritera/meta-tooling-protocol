@@ -1,11 +1,11 @@
-"""
-FastAPI adapter for MTP.
-"""
+"""FastAPI adapter for MTP."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import TypeAlias
+
+from pydantic import BaseModel
 
 from mtp.cli.commands.call import (
     CallRequest,
@@ -18,25 +18,17 @@ from mtp.cli.commands.call import (
     _render_registry_request,
 )
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
-from mtp.infra import reset_context_registry, set_context_registry
-from mtp.infra.models import InfraManager
+from mtp.infra import get_registry, reset_context_registry, set_context_registry
+from mtp.infra.models import InfraManager, load_infra
 from mtp.infra.registry import Registry
 from mtp.core.utils import exec_blocking
+from mtp.core.loader import load_all
 from .help import exec_description
 
 __all__ = ["APIAdapter"]
 
-
-async def _execute(
-    request: BlockingInput,
-    instance: Optional[Instance],
-) -> BlockingOutput:
-    return await exec_blocking(
-        request,
-        instance,
-        use_context=False,
-        set_notebook=True,
-    )
+JsonScalar: TypeAlias = str | int | float | bool | None
+JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 
 class APIAdapter:
@@ -44,7 +36,7 @@ class APIAdapter:
 
     def __init__(
         self,
-        instance: Optional[Instance] = None,
+        instance: Instance | None = None,
         *,
         registry: Registry | None = None,
         infra: InfraManager | None = None,
@@ -53,10 +45,17 @@ class APIAdapter:
         self._instances: dict[str, Instance] = {}
         if instance is not None:
             self._instances["default"] = instance
-        self._registry = registry or Registry()
+        if registry is not None:
+            resolved_registry = registry
+        elif infra is not None or infra_path is not None:
+            resolved_registry = Registry()
+            load_all(infra or load_infra(infra_path), registry=resolved_registry)
+        else:
+            resolved_registry = get_registry()
+        self._registry = resolved_registry
         self._call_state = CallState(
             infra_path=infra_path or (Path.cwd() / "infra.yaml"),
-            infra=infra or InfraManager(),
+            infra=infra or load_infra(infra_path),
             registry=self._registry,
         )
 
@@ -72,7 +71,7 @@ class APIAdapter:
             redoc_url=f"{base_path}/redoc",
         )
 
-        def _get_instance(instance_id: str, *, notebook_path: Optional[str] = None) -> Instance:
+        def _get_instance(instance_id: str, *, notebook_path: str | None = None) -> Instance:
             instance = self._instances.get(instance_id)
             if instance is None:
                 instance = Instance(notebook_path=notebook_path)
@@ -105,7 +104,16 @@ class APIAdapter:
         async def python_exec_mtp(request: BlockingInput) -> BlockingOutput:
             instance_id = request.instance_id or "default"
             instance = _get_instance(instance_id, notebook_path=request.notebook_path)
-            return await _execute(request, instance)
+            token = set_context_registry(self._call_state.registry)
+            try:
+                return await exec_blocking(
+                    request,
+                    instance,
+                    use_context=False,
+                    set_notebook=True,
+                )
+            finally:
+                reset_context_registry(token)
 
         @app.post(
             f"{base_path}/tool_resolve",
@@ -152,12 +160,21 @@ class APIAdapter:
         return app
 
 
-def _jsonable(value: Any) -> Any:
+def _jsonable(value: object) -> JsonValue:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, Path):
+        return str(value)
     if isinstance(value, dict):
         return {str(key): _jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set)):
         return [_jsonable(item) for item in value]
+    if isinstance(value, BaseModel):
+        return _jsonable(value.model_dump())
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
         return _jsonable(model_dump())
-    return value
+    dict_dump = getattr(value, "dict", None)
+    if callable(dict_dump):
+        return _jsonable(dict_dump())
+    return str(value)

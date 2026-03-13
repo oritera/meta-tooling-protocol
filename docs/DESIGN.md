@@ -182,7 +182,6 @@ MTP 使用适配器模式将核心功能暴露为多种协议：
 - **APIAdapter**: 将 MTP 适配为 FastAPI REST API
 - **MCPAdapter**: 将 MTP 适配为 MCP 协议（stdio/HTTP）
 - **PydanticAdapter**: 转换为 Pydantic 模型
-- **LangchainAdapter**: 转换为 LangChain 工具
 
 ---
 

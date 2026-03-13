@@ -52,6 +52,26 @@ class DocgenFilterTests(unittest.TestCase):
         self.assertNotIn("docmcp", content)
         self.assertNotIn("# mtp", content)
 
+    def test_help_doc_routes_mcp_namespace_to_mcp_docs(self) -> None:
+        infra = InfraManager(
+            infras=[
+                McpInfra(
+                    type="mcp",
+                    name="docmcp",
+                    transport="stdio",
+                    command="dummy",
+                    description="Remote MCP",
+                )
+            ]
+        )
+
+        with unittest.mock.patch("mtp.core.docgen.list_tools_sync", return_value=[]):
+            content = help_doc(namespace="docmcp", infra=infra)
+
+        self.assertIn("# docmcp", content)
+        self.assertIn("Transport: stdio", content)
+        self.assertNotIn("Unknown namespace", content)
+
     def test_help_doc_manual_tool_filter_excludes_other_toolset_tools(self) -> None:
         registry = Registry()
 

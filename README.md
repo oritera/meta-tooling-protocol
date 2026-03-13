@@ -134,14 +134,14 @@ MTP 是 Agent 时代的包管理器，统一管理所有工具。
 **自定义 Agent**
 - 快速构建专属 Agent
 - 集成到现有应用
-- 支持 LangChain、Pydantic AI 等框架
+- 支持 Pydantic AI 等框架
 
 ## 核心特性
 
 - **持久化执行**：基于 IPython，跨调用保持状态，内存即上下文，数据留在 Python 内存中
 - **渐进发现**：极简的工具描述，通过 `help()` 和 `dir()` 逐步探索工具能力，避免上下文膨胀
 - **装饰器 SDK**：简洁的 `@namespace`、`@toolset`、`@tool` 装饰器系统，快速注册自定义工具
-- **多协议支持**：REST API、MCP、Function Call、LangChain、Pydantic AI
+- **多协议支持**：REST API、MCP、Function Call、Pydantic AI
 - **统一管理**：通过 `infra.yaml` 管理所有工具（MCP、OpenAPI、Python、CLI）
 - **MCP 兼容**：支持 Anthropic 官方 MCP Registry，可透传和聚合 MCP 服务
 

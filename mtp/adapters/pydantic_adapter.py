@@ -1,11 +1,10 @@
-"""
-Pydantic adapter for MTP.
-"""
+"""Pydantic adapter for MTP."""
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from collections.abc import Callable
 
+from mtp.infra import reset_context_registry, set_context_registry
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.infra.registry import Registry
 from mtp.core.utils import exec_blocking_sync
@@ -14,24 +13,12 @@ from .help import exec_description
 __all__ = ["PydanticAdapter"]
 
 
-def _execute(
-    request: BlockingInput,
-    instance: Optional[Instance],
-) -> BlockingOutput:
-    return exec_blocking_sync(
-        request,
-        instance,
-        use_context=True,
-        set_notebook=True,
-    )
-
-
 class PydanticAdapter:
     """Expose MTP as a Pydantic-compatible function tool."""
 
     def __init__(
         self,
-        instance: Optional[Instance] = None,
+        instance: Instance | None = None,
         *,
         namespace: str | None = None,
         toolset: str | None = None,
@@ -46,7 +33,24 @@ class PydanticAdapter:
 
     def tool(self) -> Callable[[BlockingInput], BlockingOutput]:
         def _tool(request: BlockingInput) -> BlockingOutput:
-            return _execute(request, self._instance)
+            if self._registry is None:
+                return exec_blocking_sync(
+                    request,
+                    self._instance,
+                    use_context=True,
+                    set_notebook=True,
+                )
+
+            token = set_context_registry(self._registry)
+            try:
+                return exec_blocking_sync(
+                    request,
+                    self._instance,
+                    use_context=True,
+                    set_notebook=True,
+                )
+            finally:
+                reset_context_registry(token)
 
         _tool.__name__ = "python_exec"
         _tool.__doc__ = exec_description(

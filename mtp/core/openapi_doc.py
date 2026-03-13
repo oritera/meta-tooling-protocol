@@ -11,7 +11,7 @@ import copy
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import TypeAlias, TypedDict
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -33,6 +33,29 @@ __all__ = [
     "openapi_tool_docs",
 ]
 
+OpenApiObject: TypeAlias = dict[str, object]
+
+
+class OpenApiParameterDef(TypedDict):
+    name: str
+    location: str
+    required: bool
+    description: str
+    schema: OpenApiObject
+
+
+class OpenApiOperationDoc(TypedDict):
+    name: str
+    method: str
+    path: str
+    tags: list[str]
+    summary: str
+    description: str
+    params: list[str]
+    parameters: list[OpenApiParameterDef]
+    request_body_schema: OpenApiObject | None
+    request_body_required: bool
+
 
 class InfraToolDoc(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -43,29 +66,31 @@ class InfraToolDoc(BaseModel):
     toolset: str | None = None
 
 
-def infer_sdk_type(entry: Any) -> str:
+def infer_sdk_type(entry: OpenApiInfra) -> str:
     source = entry.source or ""
     return "grpc" if source.lower().endswith(".proto") else "openapi"
 
 
-_OPENAPI_SPEC_CACHE: dict[str, dict[str, Any]] = {}
+_OPENAPI_SPEC_CACHE: dict[str, OpenApiObject] = {}
 
 
 def _is_windows_path(source: str, scheme: str) -> bool:
     return len(scheme) == 1 and len(source) >= 3 and source[1] == ":" and source[2] in {"\\", "/"}
 
 
-def _resolve_openapi_refs(spec: dict[str, Any]) -> dict[str, Any]:
+def _resolve_openapi_refs(spec: OpenApiObject) -> OpenApiObject:
     cloned = copy.deepcopy(spec)
 
-    def _resolve(node: Any, root: dict[str, Any], seen: set[str]) -> Any:
+    def _resolve(node: object, root: OpenApiObject, seen: set[str]) -> object:
         if isinstance(node, dict):
             ref = node.get("$ref")
             if isinstance(ref, str):
                 if ref in seen or not ref.startswith("#/"):
                     return node
-                target: Any = root
+                target: object = root
                 for part in ref[2:].split("/"):
+                    if not isinstance(target, dict):
+                        return node
                     target = target[part]
                 return _resolve(copy.deepcopy(target), root, seen | {ref})
             return {key: _resolve(value, root, seen) for key, value in node.items()}
@@ -73,10 +98,13 @@ def _resolve_openapi_refs(spec: dict[str, Any]) -> dict[str, Any]:
             return [_resolve(item, root, seen) for item in node]
         return node
 
-    return _resolve(cloned, cloned, set())
+    resolved = _resolve(cloned, cloned, set())
+    if not isinstance(resolved, dict):
+        raise ValueError("Resolved OpenAPI spec must be a JSON/YAML object")
+    return resolved
 
 
-def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
+def _parse_openapi_text(raw: str, suffix: str | None = None) -> OpenApiObject:
     text = raw.strip()
     if suffix and suffix.lower() == ".json":
         data = json.loads(text) if text else {}
@@ -89,7 +117,7 @@ def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
     return _resolve_openapi_refs(data)
 
 
-def _load_openapi_spec(source: str) -> dict[str, Any]:
+def _load_openapi_spec(source: str) -> OpenApiObject:
     if source in _OPENAPI_SPEC_CACHE:
         return _OPENAPI_SPEC_CACHE[source]
     parsed = urlparse(source)
@@ -121,7 +149,7 @@ def _load_openapi_spec(source: str) -> dict[str, Any]:
     return spec
 
 
-def _openapi_tag_descriptions(spec: dict[str, Any]) -> dict[str, str]:
+def _openapi_tag_descriptions(spec: OpenApiObject) -> dict[str, str]:
     tags = spec.get("tags") or []
     descriptions: dict[str, str] = {}
     for tag in tags:
@@ -143,7 +171,7 @@ def _safe_identifier(value: str) -> str:
     return normalized.lower()
 
 
-def _collect_param_names(param_defs: list[dict[str, Any]] | None) -> list[str]:
+def _collect_param_names(param_defs: list[OpenApiObject] | None) -> list[str]:
     names: list[str] = []
     for param in param_defs or []:
         if not isinstance(param, dict):
@@ -154,8 +182,8 @@ def _collect_param_names(param_defs: list[dict[str, Any]] | None) -> list[str]:
     return names
 
 
-def _collect_param_defs(param_defs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    params: list[dict[str, Any]] = []
+def _collect_param_defs(param_defs: list[OpenApiObject] | None) -> list[OpenApiParameterDef]:
+    params: list[OpenApiParameterDef] = []
     for param in param_defs or []:
         if not isinstance(param, dict):
             continue
@@ -177,7 +205,9 @@ def _collect_param_defs(param_defs: list[dict[str, Any]] | None) -> list[dict[st
     return params
 
 
-def _request_body_param_defs(operation: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None, bool]:
+def _request_body_param_defs(
+    operation: OpenApiObject,
+) -> tuple[list[OpenApiParameterDef], OpenApiObject | None, bool]:
     request_body = operation.get("requestBody")
     if not isinstance(request_body, dict):
         return [], None, False
@@ -235,7 +265,7 @@ def _request_body_param_defs(operation: dict[str, Any]) -> tuple[list[dict[str, 
     required = bool(request_body.get("required"))
     if schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
         required_props = set(schema.get("required") or [])
-        params: list[dict[str, Any]] = []
+        params: list[OpenApiParameterDef] = []
         for name, prop_schema in schema["properties"].items():
             if not isinstance(prop_schema, dict):
                 prop_schema = {}
@@ -265,8 +295,8 @@ def _request_body_param_defs(operation: dict[str, Any]) -> tuple[list[dict[str, 
     )
 
 
-def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    operations: list[dict[str, Any]] = []
+def _iter_openapi_operations(spec: OpenApiObject) -> list[OpenApiOperationDoc]:
+    operations: list[OpenApiOperationDoc] = []
     paths = spec.get("paths") or {}
     if not isinstance(paths, dict):
         return operations

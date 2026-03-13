@@ -1,24 +1,25 @@
-"""
-MCP server adapter for MTP.
-"""
+"""MCP server adapter for MTP."""
 
 from __future__ import annotations
 
 import inspect
 from pathlib import Path
-from typing import Any, Optional
+from typing import TypeAlias
 
-from mtp.infra.registry import DocModel
+from mtp.infra.registry import DocModel, iter_infra_namespaces
 from mtp.core.docgen import iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
-from mtp.infra.models import load_infra
-from mtp.infra.registry import Registry
 from mtp.infra import get_registry
+from mtp.infra.models import McpInfra, load_infra
+from mtp.infra.registry import Registry
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.core.utils import exec_blocking_with_instance, resolve_instance
+from mtp.core.loader import load_all
 from .help import tool_descriptions
 
 __all__ = ["MCPAdapter"]
+
+JsonObject: TypeAlias = dict[str, object]
 
 
 class MCPAdapter:
@@ -26,14 +27,14 @@ class MCPAdapter:
 
     def __init__(
         self,
-        instance: Optional[Instance] = None,
+        instance: Instance | None = None,
         *,
         name: str = "mtp",
         aggregate: bool = False,
         namespace: str | None = None,
         toolset: str | None = None,
         tool: str | None = None,
-        infra_path: Optional[Path] = None,
+        infra_path: Path | None = None,
         registry: Registry | None = None,
     ) -> None:
         self._instance = resolve_instance(instance, use_context=True)
@@ -43,7 +44,14 @@ class MCPAdapter:
         self._toolset = toolset
         self._tool = tool
         self._infra_path = infra_path
-        self._registry = registry
+        if registry is not None:
+            self._registry = registry
+        elif infra_path is not None:
+            built_registry = Registry()
+            load_all(load_infra(infra_path), registry=built_registry)
+            self._registry = built_registry
+        else:
+            self._registry = get_registry()
 
     def server_http(self, *, path: str = ""):
         fastmcp = self._resolve_fastmcp()
@@ -104,7 +112,7 @@ class MCPAdapter:
         descriptions = tool_descriptions(registry=self._registry)
         registered: set[str] = set()
 
-        async def python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput:
+        async def python_exec(code: str, notebook_path: str | None = None) -> BlockingOutput:
             active = resolve_instance(self._instance, use_context=True)
             self._instance = active
             request = BlockingInput(code=code, notebook_path=notebook_path)
@@ -116,7 +124,7 @@ class MCPAdapter:
             self._register_aggregate_tools(server, registered)
 
     @staticmethod
-    def _qualified_tool_name(namespace: str, toolset: Optional[str], name: str) -> str:
+    def _qualified_tool_name(namespace: str, toolset: str | None, name: str) -> str:
         if toolset:
             return f"{namespace}.{toolset}.{name}"
         return f"{namespace}.{name}"
@@ -124,9 +132,7 @@ class MCPAdapter:
     def _register_aggregate_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
         toolset_instances: dict[type, object] = {}
-        # Load infra for iter_registered_tools, but also ensure registry has MCP/SDK
-        infra_registry = load_infra(self._infra_path)
-        for entry in iter_registered_tools(infra=infra_registry, registry_override=self._registry):
+        for entry in iter_registered_tools(registry_override=self._registry):
             if not self._match(entry.namespace, entry.toolset, entry.name):
                 continue
             tool_name = self._qualified_tool_name(entry.namespace, entry.toolset, entry.name)
@@ -151,7 +157,7 @@ class MCPAdapter:
             registered.add(tool_name)
         self._register_mcp_tools(server, registered)
 
-    def _match(self, namespace: str, toolset: Optional[str], name: str) -> bool:
+    def _match(self, namespace: str, toolset: str | None, name: str) -> bool:
         if self._namespace and namespace != self._namespace:
             return False
         if self._toolset is not None and toolset != self._toolset:
@@ -163,28 +169,18 @@ class MCPAdapter:
     def _register_mcp_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
 
-        # Merge MCP entries: infra_path takes priority, then registry
-        seen: set[str] = set()
-        mcp_entries = []
-        # infra_path entries first (explicit config takes priority)
-        if self._infra_path:
-            infra_mgr = load_infra(self._infra_path)
-            for entry in infra_mgr.mcps:
-                if entry.name not in seen:
-                    seen.add(entry.name)
-                    mcp_entries.append(entry)
-        # Then registry entries (for entries not already covered)
-        resolved = self._registry or get_registry()
-        for entry in resolved.mcp_entries():
-            if entry.name not in seen:
-                seen.add(entry.name)
-                mcp_entries.append(entry)
+        mcp_entries: list[McpInfra] = []
+        for namespace_model in iter_infra_namespaces(self._registry, infra_types={"mcp"}):
+            entry = namespace_model.infra_entry
+            if not isinstance(entry, McpInfra):
+                continue
+            mcp_entries.append(entry)
 
         for entry in mcp_entries:
             try:
                 tools = list_tools_sync(entry)
-            except Exception:
-                continue
+            except Exception as exc:
+                raise RuntimeError(f"Failed to load MCP tools for {entry.name}: {exc}") from exc
             for tool_info in tools:
                 if not tool_info.name:
                     continue
@@ -197,8 +193,8 @@ class MCPAdapter:
                 async def run(
                     _entry=entry,
                     _tool=tool_info.name,
-                    **kwargs: Any,
-                ) -> Any:
+                    **kwargs: object,
+                ) -> object:
                     return await call_tool(_entry, _tool, kwargs)
 
                 desc = tool_info.description or f"MCP proxy: {entry.name}.{tool_info.name}"
@@ -212,13 +208,15 @@ class MCPAdapter:
                 registered.add(tool_name)
 
     @staticmethod
-    def _proxy_signature(schema: dict[str, Any] | None) -> tuple[inspect.Signature, dict[str, Any]]:
+    def _proxy_signature(schema: JsonObject | None) -> tuple[inspect.Signature, dict[str, object]]:
         if not schema or schema.get("type") != "object":
             return inspect.Signature(), {}
         props = schema.get("properties") or {}
+        if not isinstance(props, dict):
+            return inspect.Signature(), {}
         required = set(schema.get("required") or [])
         params: list[inspect.Parameter] = []
-        annotations: dict[str, Any] = {}
+        annotations: dict[str, object] = {}
         for name in props.keys():
             default = inspect.Parameter.empty if name in required else None
             params.append(
@@ -226,10 +224,10 @@ class MCPAdapter:
                     name,
                     kind=inspect.Parameter.KEYWORD_ONLY,
                     default=default,
-                    annotation=Any,
+                    annotation=object,
                 )
             )
-            annotations[name] = Any
+            annotations[name] = object
         return inspect.Signature(params), annotations
 
     @staticmethod
@@ -237,9 +235,9 @@ class MCPAdapter:
         try:
             from fastmcp import FastMCP  # type: ignore
             return FastMCP
-        except Exception:
+        except ImportError:
             try:
                 from mcp.server.fastapi import FastMCP  # type: ignore
                 return FastMCP
-            except Exception as exc:
+            except ImportError as exc:
                 raise ImportError("fastmcp is required for MCPAdapter") from exc

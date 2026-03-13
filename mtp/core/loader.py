@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from mtp.infra import get_registry
 from mtp.infra.models import InfraManager, load_infra
-from mtp.infra.registry import Registry, registry as _default_registry
+from mtp.infra.registry import Registry
 from mtp.core.python_tools import load_tools
 from mtp.infra.cmd import load_cmds
 
@@ -21,14 +22,18 @@ def load_all(
         Combined list of loaded module / tool names.
     """
     infra = infra or load_infra()
-    target = registry or _default_registry
+    target = registry or get_registry()
     loaded: list[str] = []
 
     # 1. Python tools (already idempotent via sys.modules guard)
-    loaded.extend(load_tools(infra, registry=registry))
+    loaded.extend(load_tools(infra, registry=target))
+    for entry in infra.python:
+        target.register_python(entry.name, entry)
 
     # 2. Cmd tools (already idempotent via _loaded dict)
-    loaded.extend(load_cmds(infra, registry=registry))
+    loaded.extend(load_cmds(infra, registry=target))
+    for entry in infra.cmd:
+        target.register_cmd(entry.name, entry)
 
     # 3. Dynamic tools (idempotent via _loaded dict)
     from mtp.infra.dynamic_tools import load_dynamic_tools

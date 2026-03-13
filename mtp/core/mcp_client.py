@@ -9,7 +9,7 @@ import importlib
 import inspect
 from typing import Any
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from mtp.infra.models import McpInfra
 
@@ -84,15 +84,15 @@ def _normalize_transport(transport: str) -> str:
 def _resolve_mcp_objects():
     try:
         from mcp import ClientSession  # type: ignore
-    except Exception as exc:  # pragma: no cover - optional dependency
+    except ImportError as exc:  # pragma: no cover - optional dependency
         raise ImportError("mcp client is required. Install with: pip install \"mtp[mcp]\"") from exc
 
     try:
         from mcp import StdioServerParameters  # type: ignore
-    except Exception:
+    except ImportError:
         try:
             from mcp.client.stdio import StdioServerParameters  # type: ignore
-        except Exception as exc:  # pragma: no cover - optional dependency
+        except ImportError as exc:  # pragma: no cover - optional dependency
             raise ImportError("mcp stdio support is required. Install with: pip install \"mtp[mcp]\"") from exc
 
     return ClientSession, StdioServerParameters
@@ -101,7 +101,7 @@ def _resolve_mcp_objects():
 def _resolve_stdio_client():
     try:
         from mcp.client.stdio import stdio_client  # type: ignore
-    except Exception as exc:  # pragma: no cover - optional dependency
+    except ImportError as exc:  # pragma: no cover - optional dependency
         raise ImportError("mcp stdio client is required. Install with: pip install \"mtp[mcp]\"") from exc
     return stdio_client
 
@@ -115,7 +115,7 @@ def _resolve_streamable_http_client():
     for module_name, func_name in candidates:
         try:
             module = importlib.import_module(module_name)
-        except Exception:
+        except ImportError:
             continue
         func = getattr(module, func_name, None)
         if func is not None:
@@ -137,7 +137,7 @@ def _build_stdio_params(entry: McpInfra, StdioServerParameters):
 def _extract_tools(result: Any) -> list[ToolInfo]:
     try:
         return ToolList.model_validate(result).tools
-    except Exception:
+    except ValidationError:
         return ToolList.model_validate({"tools": result}).tools
 
 
@@ -156,7 +156,7 @@ def _call_result(result: Any) -> ToolCallResult:
         return result
     try:
         return ToolCallResult.model_validate(result)
-    except Exception:
+    except ValidationError:
         pass
     raw_content = getattr(result, "content", None)
     content = [_dump_content_item(item) for item in raw_content] if isinstance(raw_content, list) else []
