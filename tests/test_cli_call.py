@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -429,6 +429,7 @@ def test_call_direct_mcp_url_supports_list_help_and_invoke() -> None:
 
 def test_call_api_url_uses_structured_tool_endpoints() -> None:
     calls: list[tuple[str, dict[str, object]]] = []
+    session_id = "session-demo"
 
     def _fake_post(url: str, *, json: dict[str, object], timeout: int):
         calls.append((url, json))
@@ -442,13 +443,16 @@ def test_call_api_url_uses_structured_tool_endpoints() -> None:
         raise AssertionError(url)
 
     with patch("mtp.cli.commands.call.httpx.post", side_effect=_fake_post):
-        list_result = runner.invoke(cli_app.app, ["call", "--api-url", "http://example.com/mtp", "--list"])
+        list_result = runner.invoke(
+            cli_app.app,
+            ["call", "--api-url", "http://example.com/mtp", "--session", session_id, "--list"],
+        )
         assert list_result.exit_code == 0
         assert "Target: root" in list_result.stdout
 
         help_result = runner.invoke(
             cli_app.app,
-            ["call", "--api-url", "http://example.com/mtp", "demo", "--help"],
+            ["call", "--api-url", "http://example.com/mtp", "--session", session_id, "demo", "--help"],
         )
         assert help_result.exit_code == 0
         assert "usage: mtp call demo" in help_result.stdout
@@ -459,6 +463,8 @@ def test_call_api_url_uses_structured_tool_endpoints() -> None:
                 "call",
                 "--api-url",
                 "http://example.com/mtp",
+                "--session",
+                session_id,
                 "demo",
                 "--json",
                 '{"a": 1}',
@@ -471,15 +477,16 @@ def test_call_api_url_uses_structured_tool_endpoints() -> None:
 
     assert calls[0] == (
         "http://example.com/mtp/tool_resolve",
-        {"path_parts": [], "mode": "list", "headers": {}},
+        {"session_id": session_id, "path_parts": [], "mode": "list", "headers": {}},
     )
     assert calls[1] == (
         "http://example.com/mtp/tool_resolve",
-        {"path_parts": ["demo"], "mode": "help", "headers": {}},
+        {"session_id": session_id, "path_parts": ["demo"], "mode": "help", "headers": {}},
     )
     assert calls[2] == (
         "http://example.com/mtp/tool_call",
         {
+            "session_id": session_id,
             "path_parts": ["demo"],
             "json_payload": '{"a": 1}',
             "cli_args": ["--b", "2"],
@@ -487,6 +494,12 @@ def test_call_api_url_uses_structured_tool_endpoints() -> None:
             "base_url": None,
         },
     )
+
+
+def test_call_api_url_requires_session() -> None:
+    result = runner.invoke(cli_app.app, ["call", "--api-url", "http://example.com/mtp", "--list"])
+    assert result.exit_code == 1
+    assert "--session is required with --api-url" in result.output
 
 
 def test_call_rejects_conflicting_mcp_url_and_infra(tmp_path: Path) -> None:
@@ -527,14 +540,14 @@ def test_api_adapter_tool_endpoints_execute_local_registry_target(tmp_path: Path
         with _build_api_client(infra_path) as client:
             resolved = client.post(
                 "/mtp/tool_resolve",
-                json={"path_parts": [namespace], "mode": "list"},
+                json={"session_id": "local-session", "path_parts": [namespace], "mode": "list"},
             )
             assert resolved.status_code == 200
             assert "math" in resolved.json()["content"]
 
             help_result = client.post(
                 "/mtp/tool_resolve",
-                json={"path_parts": [namespace, "math", "add"], "mode": "help"},
+                json={"session_id": "local-session", "path_parts": [namespace, "math", "add"], "mode": "help"},
             )
             assert help_result.status_code == 200
             assert "--a" in help_result.json()["content"]
@@ -542,7 +555,11 @@ def test_api_adapter_tool_endpoints_execute_local_registry_target(tmp_path: Path
 
             call_result = client.post(
                 "/mtp/tool_call",
-                json={"path_parts": [namespace, "math", "add"], "cli_args": ["--a", "2", "--b", "3"]},
+                json={
+                    "session_id": "local-session",
+                    "path_parts": [namespace, "math", "add"],
+                    "cli_args": ["--a", "2", "--b", "3"],
+                },
             )
             assert call_result.status_code == 200
             assert call_result.json()["result"] == 5
@@ -581,18 +598,18 @@ def test_api_adapter_tool_endpoints_execute_mcp_registry_target(tmp_path: Path) 
             },
         )
     ]
-    session_runner = _mock_with_session_sync(
-        tools,
-        ToolCallResult(content=[{"type": "text", "text": "done"}], is_error=False),
+    list_tools = AsyncMock(return_value=tools)
+    call_tool = AsyncMock(
+        return_value=ToolCallResult(content=[{"type": "text", "text": "done"}], is_error=False)
     )
-
     with (
         _build_api_client(infra_path) as client,
-        patch("mtp.cli.commands.call.with_session_sync", side_effect=session_runner),
+        patch("mtp.core.session_manager.ManagedMcpSession.list_tools", new=list_tools),
+        patch("mtp.core.session_manager.ManagedMcpSession.call_tool", new=call_tool),
     ):
         resolved = client.post(
             "/mtp/tool_resolve",
-            json={"path_parts": [namespace], "mode": "list"},
+            json={"session_id": "mcp-session", "path_parts": [namespace], "mode": "list"},
         )
         assert resolved.status_code == 200
         assert "echo" in resolved.json()["content"]
@@ -600,6 +617,7 @@ def test_api_adapter_tool_endpoints_execute_mcp_registry_target(tmp_path: Path) 
         call_result = client.post(
             "/mtp/tool_call",
             json={
+                "session_id": "mcp-session",
                 "path_parts": [namespace, "echo"],
                 "json_payload": '{"text": "hello"}',
                 "cli_args": ["--times", "2"],
@@ -610,7 +628,119 @@ def test_api_adapter_tool_endpoints_execute_mcp_registry_target(tmp_path: Path) 
             "content": [{"type": "text", "text": "done"}],
             "is_error": False,
         }
-        assert session_runner.last_call.last_call == ("echo", {"text": "hello", "times": 2})
+        assert call_tool.await_args.args == ("echo", {"text": "hello", "times": 2})
+
+
+def test_api_adapter_mcp_sessions_are_reused_and_closeable(tmp_path: Path) -> None:
+    namespace = f"mcp_{uuid.uuid4().hex[:8]}"
+    infra_path = tmp_path / "infra.yaml"
+    save_infra(
+        InfraManager(
+            infras=[
+                McpInfra(
+                    type="mcp",
+                    name=namespace,
+                    transport="stdio",
+                    command="dummy",
+                )
+            ]
+        ),
+        infra_path,
+    )
+
+    tools = [
+        ToolInfo(
+            name="browser_navigate",
+            description="Navigate to a URL.",
+            input_schema={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        ),
+        ToolInfo(
+            name="browser_snapshot",
+            description="Capture page state.",
+            input_schema={"type": "object", "properties": {}},
+        ),
+    ]
+
+    class FakeManagedMcpSession:
+        created: list["FakeManagedMcpSession"] = []
+
+        def __init__(self, entry: McpInfra) -> None:
+            self.entry = entry
+            self.closed = False
+            self.current_url = "about:blank"
+            FakeManagedMcpSession.created.append(self)
+
+        async def list_tools(self) -> list[ToolInfo]:
+            return tools
+
+        async def call_tool(self, tool_name: str, arguments: dict[str, object]) -> ToolCallResult:
+            if tool_name == "browser_navigate":
+                self.current_url = str(arguments["url"])
+            return ToolCallResult(
+                content=[{"type": "text", "text": self.current_url}],
+                is_error=False,
+            )
+
+        async def close(self) -> None:
+            self.closed = True
+
+    with (
+        patch("mtp.core.session_manager.ManagedMcpSession", FakeManagedMcpSession),
+        _build_api_client(infra_path) as client,
+    ):
+        navigate = client.post(
+            "/mtp/tool_call",
+            json={
+                "session_id": "session-a",
+                "path_parts": [namespace, "browser_navigate"],
+                "cli_args": ["--url", "https://example.com/a"],
+            },
+        )
+        assert navigate.status_code == 200
+        assert navigate.json()["result"]["content"][0]["text"] == "https://example.com/a"
+        assert len(FakeManagedMcpSession.created) == 1
+
+        snapshot = client.post(
+            "/mtp/tool_call",
+            json={
+                "session_id": "session-a",
+                "path_parts": [namespace, "browser_snapshot"],
+            },
+        )
+        assert snapshot.status_code == 200
+        assert snapshot.json()["result"]["content"][0]["text"] == "https://example.com/a"
+        assert len(FakeManagedMcpSession.created) == 1
+
+        other_session = client.post(
+            "/mtp/tool_call",
+            json={
+                "session_id": "session-b",
+                "path_parts": [namespace, "browser_snapshot"],
+            },
+        )
+        assert other_session.status_code == 200
+        assert other_session.json()["result"]["content"][0]["text"] == "about:blank"
+        assert len(FakeManagedMcpSession.created) == 2
+
+        close_result = client.post("/mtp/session_close", json={"session_id": "session-a"})
+        assert close_result.status_code == 200
+        assert close_result.json() == {"closed": True}
+        assert FakeManagedMcpSession.created[0].closed is True
+
+        reopened = client.post(
+            "/mtp/tool_call",
+            json={
+                "session_id": "session-a",
+                "path_parts": [namespace, "browser_snapshot"],
+            },
+        )
+        assert reopened.status_code == 200
+        assert reopened.json()["result"]["content"][0]["text"] == "about:blank"
+        assert len(FakeManagedMcpSession.created) == 3
 
 
 def test_call_openapi_targets_project_flags_and_execute_http(tmp_path: Path) -> None:
@@ -775,6 +905,7 @@ def test_api_adapter_tool_call_executes_openapi_registry_target(tmp_path: Path) 
         call_result = client.post(
             "/mtp/tool_call",
             json={
+                "session_id": "openapi-session",
                 "path_parts": [namespace, "updatepet"],
                 "json_payload": '{"extra": "field"}',
                 "cli_args": [

@@ -9,8 +9,9 @@ from typing import TypeAlias
 from mtp.infra.registry import DocModel, iter_infra_namespaces
 from mtp.core.docgen import iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
+from mtp.core.session_manager import SessionManager
 from mtp.infra import get_registry
-from mtp.infra.models import McpInfra, load_infra
+from mtp.infra.models import InfraManager, McpInfra, load_infra
 from mtp.infra.registry import Registry
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
 from mtp.core.utils import exec_blocking_with_instance, resolve_instance
@@ -45,13 +46,21 @@ class MCPAdapter:
         self._tool = tool
         self._infra_path = infra_path
         if registry is not None:
+            resolved_infra = InfraManager()
             self._registry = registry
         elif infra_path is not None:
+            resolved_infra = load_infra(infra_path)
             built_registry = Registry()
-            load_all(load_infra(infra_path), registry=built_registry)
+            load_all(resolved_infra, registry=built_registry)
             self._registry = built_registry
         else:
+            resolved_infra = InfraManager()
             self._registry = get_registry()
+        self._session_manager = SessionManager(
+            infra_path=infra_path or (Path.cwd() / "infra.yaml"),
+            infra=resolved_infra,
+            registry=self._registry,
+        )
 
     def server_http(self, *, path: str = ""):
         fastmcp = self._resolve_fastmcp()
@@ -168,6 +177,10 @@ class MCPAdapter:
 
     def _register_mcp_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
+        try:
+            from fastmcp import Context as FastMCPContext
+        except ImportError:
+            FastMCPContext = object
 
         mcp_entries: list[McpInfra] = []
         for namespace_model in iter_infra_namespaces(self._registry, infra_types={"mcp"}):
@@ -193,8 +206,18 @@ class MCPAdapter:
                 async def run(
                     _entry=entry,
                     _tool=tool_info.name,
+                    ctx: FastMCPContext | None = None,
                     **kwargs: object,
                 ) -> object:
+                    if ctx is not None:
+                        session_context = self._session_manager.get_or_create(ctx.session_id)
+                        await session_context.bind_server_session(ctx.session)
+                        return await session_context.call_mcp_tool(
+                            _entry.name,
+                            _entry,
+                            _tool,
+                            kwargs,
+                        )
                     return await call_tool(_entry, _tool, kwargs)
 
                 desc = tool_info.description or f"MCP proxy: {entry.name}.{tool_info.name}"
