@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "mtp": {
-      "command": "mtp",
-      "args": ["mcp"]
+      "command": "uvx",
+      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
     }
   }
 }

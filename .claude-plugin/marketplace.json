@@ -1,0 +1,10 @@
+{
+  "plugins": [
+    {
+      "name": "mtp",
+      "path": "claude-code-plugin",
+      "description": "Persistent Python runtime with infra tool access via MCP",
+      "version": "0.2.0"
+    }
+  ]
+}

@@ -1,7 +1,12 @@
 {
   "name": "mtp",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Meta Tooling Protocol - unified Python runtime with persistent state, infra tool access, and progressive discovery",
-  "author": "MTP",
-  "homepage": "https://github.com/anthropics/mtp"
+  "author": {
+    "name": "APG Team"
+  },
+  "homepage": "https://github.com/anthropics/mtp",
+  "repository": "https://github.com/anthropics/mtp",
+  "license": "MIT",
+  "keywords": ["mtp", "python", "runtime", "mcp", "tools"]
 }
