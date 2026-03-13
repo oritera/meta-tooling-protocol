@@ -1,7 +1,10 @@
+import sys
+import types
 import unittest
 
 from mtp.core.docgen import help_doc
 from mtp.infra.models import CmdInfra, CmdTool, InfraManager, McpInfra
+from mtp.infra.registry import Registry
 
 
 class DocgenFilterTests(unittest.TestCase):
@@ -48,3 +51,66 @@ class DocgenFilterTests(unittest.TestCase):
         self.assertNotIn("doccurl", content)
         self.assertNotIn("docmcp", content)
         self.assertNotIn("# mtp", content)
+
+    def test_help_doc_manual_tool_filter_excludes_other_toolset_tools(self) -> None:
+        registry = Registry()
+
+        def add(a: int, b: int) -> int:
+            """Add two numbers."""
+            return a + b
+
+        def multiply(a: int, b: int) -> int:
+            """Multiply two numbers."""
+            return a * b
+
+        registry.register_function(add, namespace="mtp", toolset="math")
+        registry.register_function(multiply, namespace="mtp", toolset="math")
+
+        content = help_doc(
+            toolset="math.add",
+            infra=InfraManager(),
+            registry_override=registry,
+        )
+
+        self.assertIn("### add", content)
+        self.assertIn("Add two numbers.", content)
+        self.assertNotIn("### multiply", content)
+        self.assertNotIn("Multiply two numbers.", content)
+
+    def test_help_doc_manual_namespace_uses_custom_registry_for_children(self) -> None:
+        registry = Registry()
+        registry.register_namespace("root", None)
+        registry.register_namespace("root.child", None)
+
+        content = help_doc(
+            namespace="root",
+            infra=InfraManager(),
+            registry_override=registry,
+        )
+
+        self.assertIn("## namespace", content)
+        self.assertIn("### child", content)
+
+    def test_namespace_decorator_man_uses_custom_registry_for_children(self) -> None:
+        registry = Registry()
+        module = types.ModuleType("mtp_dynamic.docgen_custom_registry")
+        module.__dict__["custom_registry"] = registry
+        sys.modules[module.__name__] = module
+
+        try:
+            exec(
+                "\n".join(
+                    [
+                        "from mtp.core.docgen import namespace",
+                        "namespace('root', _registry=custom_registry)",
+                    ]
+                ),
+                module.__dict__,
+            )
+            registry.register_namespace("root.child", None)
+
+            content = module.man()
+            self.assertIn("## namespace", content)
+            self.assertIn("### child", content)
+        finally:
+            sys.modules.pop(module.__name__, None)

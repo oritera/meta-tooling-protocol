@@ -12,6 +12,12 @@ from mtp.infra.models import MTP_ROOT
 
 
 def show_header(title: str, subtitle: str, console: Console) -> None:
+    console.print(
+        Panel.fit(
+            f"[bold cyan]{title}[/bold cyan]\n{subtitle}",
+            border_style="cyan",
+        )
+    )
     console.print()
 
 
@@ -32,10 +38,3 @@ def cleanup_paths(*paths: Path) -> None:
                 shutil.rmtree(path)
             else:
                 path.unlink()
-    console.print(
-        Panel.fit(
-            f"[bold cyan]{title}[/bold cyan]\n{subtitle}",
-            border_style="cyan",
-        )
-    )
-    console.print()

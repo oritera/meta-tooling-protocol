@@ -83,6 +83,7 @@ class InfraImportTests(TestCase):
                         "",
                         "@toolset(\"math\")",
                         "class MathTools:",
+                        "    \"\"\"Math operations.\"\"\"",
                         "    @tool()",
                         "    def add(self, a: int, b: int) -> int:",
                         "        return a + b",
@@ -110,6 +111,49 @@ class InfraImportTests(TestCase):
                 from mtp.tools import mytools
 
                 self.assertEqual(mytools.math.add(a=1, b=2), 3)
+                self.assertIn("Math operations.", help_doc(namespace="mytools", toolset="math", infra=registry))
+
+    def test_python_import_single_toolset_namespace_call_binds_instance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            infra_path = tmp_path / "infra.yaml"
+            tool_path = tmp_path / "calc.py"
+            tool_path.write_text(
+                "\n".join(
+                    [
+                        "from mtp.core.docgen import namespace, toolset, tool",
+                        "",
+                        "namespace(\"calc\")",
+                        "",
+                        "@toolset(\"math\")",
+                        "class MathTools:",
+                        "    @tool()",
+                        "    def add(self, a: int, b: int) -> int:",
+                        "        return a + b",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            registry = InfraManager(
+                infras=[
+                    PythonInfra(
+                        type="python",
+                        name="calc",
+                        path=str(tool_path),
+                        module="mtp_dynamic.calc_test",
+                    )
+                ]
+            )
+            save_infra(registry, infra_path)
+
+            with _infra_env(infra_path):
+                _clear_mtp_attr("calc")
+                sys.modules.pop("mtp_dynamic.calc_test", None)
+                from mtp.tools import calc
+
+                self.assertEqual(calc(a=2, b=5), 7)
 
     def test_python_import_toolset_auto(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

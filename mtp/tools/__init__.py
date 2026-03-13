@@ -58,7 +58,7 @@ class _NamespaceProxy:
             ts = next(iter(ns.toolsets.values()))
             if len(ts.tools) == 1:
                 tool = next(iter(ts.tools.values()))
-                return tool.func
+                return getattr(_ToolsetProxy(ts), tool.name)
         return None
 
     def __call__(self, *args, **kwargs):

@@ -268,6 +268,10 @@ def _capture_cmd_help(
     return output or None
 
 
+def _is_windows_path(source: str, scheme: str) -> bool:
+    return len(scheme) == 1 and len(source) >= 3 and source[1] == ":" and source[2] in {"\\", "/"}
+
+
 def _local_source_path(source: str) -> Path | None:
     parsed = urlparse(source)
     scheme = parsed.scheme.lower()
@@ -280,7 +284,7 @@ def _local_source_path(source: str) -> Path | None:
         elif len(local_raw) >= 3 and local_raw[2] == ":":
             local_raw = local_raw.lstrip("/")
         local_path = Path(url2pathname(local_raw))
-    elif scheme:
+    elif scheme and not _is_windows_path(source, scheme):
         return None
     else:
         local_path = Path(source)

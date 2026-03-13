@@ -50,6 +50,10 @@ def infer_sdk_type(entry: Any) -> str:
 _OPENAPI_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 
 
+def _is_windows_path(source: str, scheme: str) -> bool:
+    return len(scheme) == 1 and len(source) >= 3 and source[1] == ":" and source[2] in {"\\", "/"}
+
+
 def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
     text = raw.strip()
     if suffix and suffix.lower() == ".json":
@@ -84,7 +88,7 @@ def _load_openapi_spec(source: str) -> dict[str, Any]:
         local_path = Path(url2pathname(local_raw))
         spec_path = find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
         spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
-    elif not scheme:
+    elif not scheme or _is_windows_path(source, scheme):
         local_path = Path(source)
         spec_path = find_openapi_spec_file(local_path) if local_path.is_dir() else local_path
         spec = _parse_openapi_text(spec_path.read_text(encoding="utf-8"), suffix=spec_path.suffix)
