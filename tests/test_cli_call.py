@@ -54,6 +54,26 @@ def _write_python_infra(
     return infra_path
 
 
+@contextmanager
+def _python_infra_module(
+    tmp_path: Path,
+    *,
+    namespace: str,
+    module_name: str,
+    source: str,
+):
+    infra_path = _write_python_infra(
+        tmp_path,
+        namespace=namespace,
+        module_name=module_name,
+        source=source,
+    )
+    try:
+        yield infra_path
+    finally:
+        sys.modules.pop(module_name, None)
+
+
 def _mock_with_session_sync(tools: list[ToolInfo], result: ToolCallResult):
     class FakeClient:
         async def list_tools(self) -> list[ToolInfo]:
@@ -125,7 +145,7 @@ def _build_api_client(infra_path: Path) -> TestClient:
 def test_call_lists_targets_and_renders_dynamic_help_for_local_tools(tmp_path: Path) -> None:
     namespace = f"calc_{uuid.uuid4().hex[:8]}"
     module_name = f"mtp_dynamic.{namespace}"
-    infra_path = _write_python_infra(
+    with _python_infra_module(
         tmp_path,
         namespace=namespace,
         module_name=module_name,
@@ -144,9 +164,7 @@ def test_call_lists_targets_and_renders_dynamic_help_for_local_tools(tmp_path: P
                 "        return a + b",
             ]
         ),
-    )
-
-    try:
+    ) as infra_path:
         root = runner.invoke(cli_app.app, ["call", "--list", "--infra", str(infra_path)])
         assert root.exit_code == 0
         assert namespace in root.stdout
@@ -168,14 +186,12 @@ def test_call_lists_targets_and_renders_dynamic_help_for_local_tools(tmp_path: P
         assert "--a" in help_result.stdout
         assert "--b" in help_result.stdout
         assert "--json" in help_result.stdout
-    finally:
-        sys.modules.pop(module_name, None)
 
 
 def test_call_local_flags_merge_json_and_dotted_targets(tmp_path: Path) -> None:
     namespace = f"calc_{uuid.uuid4().hex[:8]}"
     module_name = f"mtp_dynamic.{namespace}"
-    infra_path = _write_python_infra(
+    with _python_infra_module(
         tmp_path,
         namespace=namespace,
         module_name=module_name,
@@ -192,9 +208,7 @@ def test_call_local_flags_merge_json_and_dotted_targets(tmp_path: Path) -> None:
                 "        return a + b",
             ]
         ),
-    )
-
-    try:
+    ) as infra_path:
         result = runner.invoke(
             cli_app.app,
             ["call", namespace, "math", "add", "--a", "2", "--b", "3", "--infra", str(infra_path)],
@@ -217,14 +231,12 @@ def test_call_local_flags_merge_json_and_dotted_targets(tmp_path: Path) -> None:
         )
         assert merged.exit_code == 0
         assert json.loads(merged.stdout) == 8
-    finally:
-        sys.modules.pop(module_name, None)
 
 
 def test_call_namespace_and_toolset_direct_invocation_for_single_tool_async_toolset(tmp_path: Path) -> None:
     namespace = f"async_{uuid.uuid4().hex[:8]}"
     module_name = f"mtp_dynamic.{namespace}"
-    infra_path = _write_python_infra(
+    with _python_infra_module(
         tmp_path,
         namespace=namespace,
         module_name=module_name,
@@ -241,9 +253,7 @@ def test_call_namespace_and_toolset_direct_invocation_for_single_tool_async_tool
                 "        return value",
             ]
         ),
-    )
-
-    try:
+    ) as infra_path:
         namespace_call = runner.invoke(
             cli_app.app,
             ["call", namespace, "--value", "ok", "--infra", str(infra_path)],
@@ -257,8 +267,6 @@ def test_call_namespace_and_toolset_direct_invocation_for_single_tool_async_tool
         )
         assert toolset_call.exit_code == 0
         assert json.loads(toolset_call.stdout) == "toolset"
-    finally:
-        sys.modules.pop(module_name, None)
 
 
 def test_call_cmd_targets_project_dynamic_flags(tmp_path: Path) -> None:
@@ -517,7 +525,7 @@ def test_call_rejects_conflicting_mcp_url_and_infra(tmp_path: Path) -> None:
 def test_api_adapter_tool_endpoints_execute_local_registry_target(tmp_path: Path) -> None:
     namespace = f"calc_{uuid.uuid4().hex[:8]}"
     module_name = f"mtp_dynamic.{namespace}"
-    infra_path = _write_python_infra(
+    with _python_infra_module(
         tmp_path,
         namespace=namespace,
         module_name=module_name,
@@ -534,9 +542,7 @@ def test_api_adapter_tool_endpoints_execute_local_registry_target(tmp_path: Path
                 "        return a + b",
             ]
         ),
-    )
-
-    try:
+    ) as infra_path:
         with _build_api_client(infra_path) as client:
             resolved = client.post(
                 "/mtp/tool_resolve",
@@ -563,8 +569,6 @@ def test_api_adapter_tool_endpoints_execute_local_registry_target(tmp_path: Path
             )
             assert call_result.status_code == 200
             assert call_result.json()["result"] == 5
-    finally:
-        sys.modules.pop(module_name, None)
 
 
 def test_api_adapter_tool_endpoints_execute_mcp_registry_target(tmp_path: Path) -> None:
@@ -946,7 +950,7 @@ def test_call_rejects_invalid_json_and_non_callable_targets(tmp_path: Path) -> N
 
     namespace = f"math_{uuid.uuid4().hex[:8]}"
     module_name = f"mtp_dynamic.{namespace}"
-    python_infra = _write_python_infra(
+    with _python_infra_module(
         tmp_path,
         namespace=namespace,
         module_name=module_name,
@@ -967,14 +971,10 @@ def test_call_rejects_invalid_json_and_non_callable_targets(tmp_path: Path) -> N
                 "        return a * b",
             ]
         ),
-    )
-
-    try:
+    ) as python_infra:
         non_callable = runner.invoke(
             cli_app.app,
             ["call", namespace, "math", "--infra", str(python_infra)],
         )
         assert non_callable.exit_code == 1
         assert "not callable" in non_callable.output
-    finally:
-        sys.modules.pop(module_name, None)

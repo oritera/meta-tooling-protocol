@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 
-from mtp.core.mcp_client import ToolInfo
+from mtp.core.mcp_client import ToolCallResult, ToolInfo
 from mtp.infra.models import InfraManager, McpInfra, save_infra
 from mtp.adapters import MCPAdapter
 
@@ -22,6 +22,71 @@ class DummyServer:
         return decorator
 
 
+def _write_single_mcp_infra(tmp_dir: str, entry: McpInfra) -> Path:
+    infra = InfraManager(infras=[entry])
+    infra_path = Path(tmp_dir) / "infra.yaml"
+    save_infra(infra, infra_path)
+    return infra_path
+
+
+def _playwright_tools() -> list[ToolInfo]:
+    return [
+        ToolInfo(
+            name="browser_navigate",
+            description="Navigate",
+            input_schema={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        ),
+        ToolInfo(
+            name="browser_snapshot",
+            description="Snapshot",
+            input_schema={"type": "object", "properties": {}},
+        ),
+    ]
+
+
+class FakeExitStack:
+    def __init__(self) -> None:
+        self.callbacks: list[object] = []
+
+    def push_async_callback(self, callback) -> None:
+        self.callbacks.append(callback)
+
+
+class FakeServerSession:
+    def __init__(self) -> None:
+        self._exit_stack = FakeExitStack()
+
+
+class FakeContext:
+    def __init__(self, session_id: str, session: object) -> None:
+        self.session_id = session_id
+        self.session = session
+
+
+class FakeManagedPlaywrightSession:
+    created: list["FakeManagedPlaywrightSession"] = []
+
+    def __init__(self, _entry: McpInfra) -> None:
+        self.closed = False
+        self.page_url = "about:blank"
+        FakeManagedPlaywrightSession.created.append(self)
+
+    async def list_tools(self) -> list[ToolInfo]:
+        return _playwright_tools()
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, object]) -> ToolCallResult | dict[str, str]:
+        if tool_name == "browser_navigate":
+            self.page_url = str(arguments["url"])
+        return {"url": self.page_url}
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 class McpAdapterProxyTests(TestCase):
     def test_registers_and_calls_proxy_tool(self) -> None:
         entry = McpInfra(
@@ -30,11 +95,9 @@ class McpAdapterProxyTests(TestCase):
             transport="stdio",
             command="dummy",
         )
-        infra = InfraManager(infras=[entry])
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            infra_path = Path(tmp_dir) / "infra.yaml"
-            save_infra(infra, infra_path)
+            infra_path = _write_single_mcp_infra(tmp_dir, entry)
 
             server = DummyServer()
             tool_info = ToolInfo(
@@ -72,11 +135,9 @@ class McpAdapterProxyTests(TestCase):
             transport="stdio",
             command="dummy",
         )
-        infra = InfraManager(infras=[entry])
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            infra_path = Path(tmp_dir) / "infra.yaml"
-            save_infra(infra, infra_path)
+            infra_path = _write_single_mcp_infra(tmp_dir, entry)
 
             server = DummyServer()
             with patch("mtp.adapters.mcp_server.list_tools_sync", side_effect=RuntimeError("unreachable")):
@@ -91,85 +152,18 @@ class McpAdapterProxyTests(TestCase):
             transport="stdio",
             command="dummy",
         )
-        infra = InfraManager(infras=[entry])
-
-        class FakeExitStack:
-            def __init__(self) -> None:
-                self.callbacks: list[object] = []
-
-            def push_async_callback(self, callback) -> None:
-                self.callbacks.append(callback)
-
-        class FakeServerSession:
-            def __init__(self) -> None:
-                self._exit_stack = FakeExitStack()
-
-        class FakeContext:
-            def __init__(self, session_id: str, session: object) -> None:
-                self.session_id = session_id
-                self.session = session
-
-        class FakeManagedMcpSession:
-            created: list["FakeManagedMcpSession"] = []
-
-            def __init__(self, _entry: McpInfra) -> None:
-                self.closed = False
-                self.page_url = "about:blank"
-                FakeManagedMcpSession.created.append(self)
-
-            async def list_tools(self) -> list[ToolInfo]:
-                return [
-                    ToolInfo(
-                        name="browser_navigate",
-                        description="Navigate",
-                        input_schema={
-                            "type": "object",
-                            "properties": {"url": {"type": "string"}},
-                            "required": ["url"],
-                        },
-                    ),
-                    ToolInfo(
-                        name="browser_snapshot",
-                        description="Snapshot",
-                        input_schema={"type": "object", "properties": {}},
-                    ),
-                ]
-
-            async def call_tool(self, tool_name: str, arguments: dict[str, object]):
-                if tool_name == "browser_navigate":
-                    self.page_url = str(arguments["url"])
-                return {"url": self.page_url}
-
-            async def close(self) -> None:
-                self.closed = True
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            infra_path = Path(tmp_dir) / "infra.yaml"
-            save_infra(infra, infra_path)
+            infra_path = _write_single_mcp_infra(tmp_dir, entry)
             server = DummyServer()
             fake_session = FakeServerSession()
             fake_ctx = FakeContext("session-a", fake_session)
-            tools = [
-                ToolInfo(
-                    name="browser_navigate",
-                    description="Navigate",
-                    input_schema={
-                        "type": "object",
-                        "properties": {"url": {"type": "string"}},
-                        "required": ["url"],
-                    },
-                ),
-                ToolInfo(
-                    name="browser_snapshot",
-                    description="Snapshot",
-                    input_schema={"type": "object", "properties": {}},
-                ),
-            ]
-            FakeManagedMcpSession.created.clear()
+            tools = _playwright_tools()
+            FakeManagedPlaywrightSession.created.clear()
 
             with (
                 patch("mtp.adapters.mcp_server.list_tools_sync", return_value=tools),
-                patch("mtp.core.session_manager.ManagedMcpSession", FakeManagedMcpSession),
+                patch("mtp.core.session_manager.ManagedMcpSession", FakeManagedPlaywrightSession),
             ):
                 mtp = MCPAdapter(aggregate=False, infra_path=infra_path)
                 mtp._register_mcp_tools(server, set())
@@ -181,12 +175,12 @@ class McpAdapterProxyTests(TestCase):
 
                 navigate_result = asyncio.run(navigate(url="https://example.com", ctx=fake_ctx))
                 self.assertEqual(navigate_result, {"url": "https://example.com"})
-                self.assertEqual(len(FakeManagedMcpSession.created), 1)
+                self.assertEqual(len(FakeManagedPlaywrightSession.created), 1)
 
                 snapshot_result = asyncio.run(snapshot(ctx=fake_ctx))
                 self.assertEqual(snapshot_result, {"url": "https://example.com"})
-                self.assertEqual(len(FakeManagedMcpSession.created), 1)
+                self.assertEqual(len(FakeManagedPlaywrightSession.created), 1)
 
                 self.assertEqual(len(fake_session._exit_stack.callbacks), 1)
                 asyncio.run(fake_session._exit_stack.callbacks[0]())
-                self.assertTrue(FakeManagedMcpSession.created[0].closed)
+                self.assertTrue(FakeManagedPlaywrightSession.created[0].closed)
