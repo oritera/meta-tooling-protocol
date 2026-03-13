@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from mtp.infra import get_registry
+from mtp.infra.models import load_infra, resolve_infra_path
 
 __all__ = []
 
@@ -104,44 +105,42 @@ def _infra_file() -> Path | None:
 
 
 def _ensure_loaded() -> None:
-    """Lazy-load infra.yaml into the registry on first access.
-
-    Uses get_infra() to respect the MTP_INFRA env var.
-    The underlying load_tools/load_cmds are individually idempotent.
-    """
-    from mtp.infra import get_infra
+    """Lazy-load the resolved infra.yaml into the active registry on first access."""
     from mtp.core.loader import load_all
-    load_all(get_infra())
+
+    registry = get_registry()
+    infra_path = resolve_infra_path()
+    load_all(load_infra(infra_path), registry=registry)
 
 
 def _lookup(name: str, registry):
     """Try to resolve *name* from the registry. Returns the proxy or None."""
-    # Registry namespace (covers Python + Cmd)
     ns_model = registry.get_namespace(name)
     if ns_model:
+        if ns_model.infra_type == "mcp":
+            entry = ns_model.infra_entry
+            if entry is None:
+                return None
+            from mtp.core.mcp_client import call_tool_sync as _call_tool_sync
+            return _McpProxy(entry, _call_tool_sync)
+        if ns_model.infra_type in {"openapi", "grpc"}:
+            entry = ns_model.infra_entry
+            if entry is None:
+                return None
+            sdk_entry = entry
+            infra_file = _infra_file()
+            sdk_root = (infra_file.parent / "sdks") if infra_file else (Path.home() / ".mtp" / "sdks")
+            sdk_project_root = sdk_root / sdk_entry.name
+            if sdk_project_root.exists():
+                sdk_project_path = str(sdk_project_root)
+                if sdk_project_path not in sys.path:
+                    sys.path.insert(0, sdk_project_path)
+            sdk_path = str(sdk_root)
+            if sdk_path not in sys.path:
+                sys.path.insert(0, sdk_path)
+            module = importlib.import_module(sdk_entry.name)
+            return module
         return _NamespaceProxy(ns_model)
-
-    # Registry MCP entry
-    mcp_entry = registry.get_mcp_entry(name)
-    if mcp_entry is not None:
-        from mtp.core.mcp_client import call_tool_sync as _call_tool_sync
-        return _McpProxy(mcp_entry, _call_tool_sync)
-
-    # Registry SDK entry — import the generated SDK module
-    sdk_entry = registry.get_sdk_entry(name)
-    if sdk_entry is not None:
-        infra_file = _infra_file()
-        sdk_root = (infra_file.parent / "sdks") if infra_file else (Path.home() / ".mtp" / "sdks")
-        sdk_project_root = sdk_root / sdk_entry.name
-        if sdk_project_root.exists():
-            sdk_project_path = str(sdk_project_root)
-            if sdk_project_path not in sys.path:
-                sys.path.insert(0, sdk_project_path)
-        sdk_path = str(sdk_root)
-        if sdk_path not in sys.path:
-            sys.path.insert(0, sdk_path)
-        module = importlib.import_module(sdk_entry.name)
-        return module
 
     return None
 
@@ -170,5 +169,5 @@ def __getattr__(name: str):
 def __dir__():
     _ensure_loaded()
     registry = get_registry()
-    names = set(registry.list_all_namespaces())
+    names = set(registry.list_namespaces())
     return sorted(names)

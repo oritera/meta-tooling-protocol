@@ -8,8 +8,9 @@ focuses solely on the tool hierarchy (Namespace / Toolset / Tool).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Any, Annotated, Literal, Union, cast
+from typing import Any, Annotated, Literal, Mapping, Union, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import yaml
@@ -37,10 +38,21 @@ MTP_ROOT = Path.home() / ".mtp"
 REGISTRY_PATH_DEFAULT = MTP_ROOT / "infra.yaml"
 
 
-def resolve_infra_path(path: Path | None = None) -> Path:
+def resolve_infra_path(
+    path: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+) -> Path:
     if path is not None:
-        return path
-    local = Path.cwd() / "infra.yaml"
+        return path.expanduser()
+
+    env_map = env or os.environ
+    env_value = env_map.get("MTP_INFRA") or env_map.get("MTP_INFRA_PATH")
+    if env_value:
+        return Path(env_value).expanduser()
+
+    local = (cwd or Path.cwd()) / "infra.yaml"
     if local.exists():
         return local
     return REGISTRY_PATH_DEFAULT

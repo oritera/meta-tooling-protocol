@@ -68,7 +68,7 @@ def test_import_module_supports_package_paths(tmp_path: Path) -> None:
 def test_import_module_requires_existing_python_file(tmp_path: Path) -> None:
     missing = tmp_path / "missing.py"
 
-    with pytest.raises(RuntimeError, match="Python file not found"):
+    with pytest.raises(FileNotFoundError, match="Python file not found"):
         import_module(missing, "mtp_dynamic.missing_test")
 
 

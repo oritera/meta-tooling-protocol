@@ -8,22 +8,24 @@ NamespaceModel, and the Registry class.  Infrastructure configuration models
 from __future__ import annotations
 
 import inspect
-import types
-from typing import Any, Callable
+from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from mtp.core.markdown import md_section as _md_section, md_code as _md_code
-from mtp.infra.models import McpInfra, OpenApiInfra
+from mtp.infra.models import CmdInfra, McpInfra, OpenApiInfra, PythonInfra
 
 __all__ = [
     "DocModel",
     "ToolModel",
     "ToolsetModel",
     "NamespaceModel",
+    "iter_infra_namespaces",
     "Registry",
     "registry",
 ]
+
+ToolCallable = Callable[..., object]
 
 
 class DocModel(BaseModel):
@@ -45,7 +47,7 @@ class DocModel(BaseModel):
         return cls(description="\n\n".join(parts) or fallback)
 
     @classmethod
-    def from_function(cls, func: Any) -> "DocModel":
+    def from_function(cls, func: ToolCallable) -> "DocModel":
         from docstring_parser import parse
 
         if not func.__doc__:
@@ -101,7 +103,7 @@ class ToolModel(BaseModel):
     name: str
     namespace: str = ""
     toolset: str = ""
-    func: Callable[..., Any] = Field(exclude=True)
+    func: ToolCallable = Field(exclude=True)
     is_async: bool = False
     docmodel: DocModel = Field(default_factory=DocModel)
 
@@ -116,14 +118,14 @@ class ToolModel(BaseModel):
     def man(self) -> str:
         return self.docmodel.man(self.name)
 
-    async def acall(self, *args: Any, **kwargs: Any) -> Any:
+    async def acall(self, *args: object, **kwargs: object) -> object:
         """Async dispatch: sync tools run in threadpool, async tools are awaited."""
         if self.is_async:
             return await self.func(*args, **kwargs)
         from mtp.core.aio import run_in_threadpool
         return await run_in_threadpool(self.func, *args, **kwargs)
 
-    def call(self, *args: Any, **kwargs: Any) -> Any:
+    def call(self, *args: object, **kwargs: object) -> object:
         """Sync dispatch: async tools use run_sync, sync tools are called directly."""
         if not self.is_async:
             return self.func(*args, **kwargs)
@@ -151,10 +153,12 @@ class NamespaceModel(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str
-    obj: types.ModuleType | None = Field(default=None, exclude=True)
+    obj: object | None = Field(default=None, exclude=True)
     toolsets: dict[str, ToolsetModel] = Field(default_factory=dict)
     tools: dict[str, ToolModel] = Field(default_factory=dict)
     docmodel: DocModel = Field(default_factory=DocModel)
+    infra_type: str | None = None
+    infra_entry: PythonInfra | CmdInfra | McpInfra | OpenApiInfra | None = Field(default=None, exclude=True)
 
     def man(self, registry: "Registry | None" = None) -> str:
         from mtp.infra.registry import registry as _default
@@ -189,11 +193,25 @@ class NamespaceModel(BaseModel):
         return "\n\n".join(sections)
 
 
+def iter_infra_namespaces(
+    registry: "Registry",
+    *,
+    infra_types: set[str] | None = None,
+) -> list[NamespaceModel]:
+    namespaces: list[NamespaceModel] = []
+    for name in registry.list_namespaces():
+        namespace = registry.get_namespace(name)
+        if namespace is None or namespace.infra_type is None:
+            continue
+        if infra_types is not None and namespace.infra_type not in infra_types:
+            continue
+        namespaces.append(namespace)
+    return namespaces
+
+
 class Registry:
     def __init__(self) -> None:
         self._namespaces: dict[str, NamespaceModel] = {}
-        self._mcp_entries: dict[str, McpInfra] = {}
-        self._sdk_entries: dict[str, OpenApiInfra] = {}
 
     def namespace(self, name: str | None = None):
         import inspect
@@ -214,15 +232,16 @@ class Registry:
 
         return _docgen.toolset(name, _registry=self)
 
-    def register_namespace(self, name: str, obj: types.ModuleType | None) -> None:
+    def register_namespace(self, name: str, obj: object | None) -> None:
         if name in self._namespaces:
             existing = self._namespaces[name]
-            if obj and not existing.obj:
+            if obj is not None and existing.obj is None:
                 existing.obj = obj
-            if obj and obj.__doc__ and not existing.docmodel.description:
-                existing.docmodel = DocModel.from_docstring(obj.__doc__, name)
+            docstring = inspect.getdoc(obj) or ""
+            if docstring and not existing.docmodel.description:
+                existing.docmodel = DocModel.from_docstring(docstring, name)
             return
-        docmodel = DocModel.from_docstring(obj.__doc__ if obj else "", name)
+        docmodel = DocModel.from_docstring(inspect.getdoc(obj) or "", name)
         self._namespaces[name] = NamespaceModel(name=name, obj=obj, docmodel=docmodel)
 
     def register_toolset(self, namespace_name: str, name: str, obj: type | None) -> None:
@@ -241,10 +260,10 @@ class Registry:
             name=name, obj=obj, docmodel=docmodel
         )
 
-    def register_tool(self, namespace_name: str, toolset_name: str, name: str, func: Callable[..., Any]) -> None:
+    def register_tool(self, namespace_name: str, toolset_name: str, name: str, func: ToolCallable) -> None:
         self._register_tool_explicit(namespace_name, toolset_name, name, func)
 
-    def _register_tool_explicit(self, namespace_name: str, toolset_name: str, name: str, func: Callable[..., Any]) -> None:
+    def _register_tool_explicit(self, namespace_name: str, toolset_name: str, name: str, func: ToolCallable) -> None:
         from mtp.core.aio import is_async_callable
 
         self.register_namespace(namespace_name, None)
@@ -263,7 +282,7 @@ class Registry:
 
     def register_function(
         self,
-        func: Callable[..., Any],
+        func: ToolCallable,
         *,
         name: str | None = None,
         namespace: str | None = None,
@@ -291,7 +310,7 @@ class Registry:
         else:
             self.register_namespace_tool(namespace_name, tool_name, func)
 
-    def register_namespace_tool(self, namespace_name: str, name: str, func: Callable[..., Any]) -> None:
+    def register_namespace_tool(self, namespace_name: str, name: str, func: ToolCallable) -> None:
         from mtp.core.aio import is_async_callable
 
         self.register_namespace(namespace_name, None)
@@ -346,38 +365,59 @@ class Registry:
     def list_tools(self, namespace_name: str, toolset_name: str) -> list[str]:
         return list(self._namespaces[namespace_name].toolsets[toolset_name].tools.keys())
 
-    # ── MCP / SDK namespace-level entries ──────────────────────────
-
     def register_mcp(self, name: str, entry: McpInfra) -> None:
         """Register an MCP infra entry by name."""
-        self._mcp_entries[name] = entry
+        self._register_infra_namespace(
+            name,
+            infra_type="mcp",
+            entry=entry,
+            description=entry.description,
+        )
 
     def register_sdk(self, name: str, entry: OpenApiInfra) -> None:
         """Register an SDK (OpenAPI/gRPC) infra entry by name."""
-        self._sdk_entries[name] = entry
+        self._register_infra_namespace(
+            name,
+            infra_type=entry.type,
+            entry=entry,
+            description=f"source: {entry.source}",
+        )
 
-    def get_mcp_entry(self, name: str) -> McpInfra | None:
-        """Look up an MCP entry by name."""
-        return self._mcp_entries.get(name)
+    def register_python(self, name: str, entry: PythonInfra) -> None:
+        """Register Python infra metadata on an existing namespace."""
+        self._register_infra_namespace(
+            name,
+            infra_type="python",
+            entry=entry,
+            description=entry.description or f"path: {entry.path}",
+        )
 
-    def get_sdk_entry(self, name: str) -> OpenApiInfra | None:
-        """Look up an SDK entry by name."""
-        return self._sdk_entries.get(name)
+    def register_cmd(self, name: str, entry: CmdInfra) -> None:
+        """Register command infra metadata on an existing namespace."""
+        description = entry.description
+        if not description and entry.tools:
+            description = entry.tools[0].description or f"command: {entry.tools[0].command}"
+        self._register_infra_namespace(
+            name,
+            infra_type="cmd",
+            entry=entry,
+            description=description,
+        )
 
-    def mcp_entries(self) -> list[McpInfra]:
-        """Return all registered MCP entries."""
-        return list(self._mcp_entries.values())
-
-    def sdk_entries(self) -> list[OpenApiInfra]:
-        """Return all registered SDK entries."""
-        return list(self._sdk_entries.values())
-
-    def list_all_namespaces(self) -> list[str]:
-        """Return the union of namespace, MCP, and SDK names."""
-        names: set[str] = set(self._namespaces.keys())
-        names.update(self._mcp_entries.keys())
-        names.update(self._sdk_entries.keys())
-        return sorted(names)
+    def _register_infra_namespace(
+        self,
+        name: str,
+        *,
+        infra_type: str,
+        entry: PythonInfra | CmdInfra | McpInfra | OpenApiInfra,
+        description: str | None = None,
+    ) -> None:
+        self.register_namespace(name, None)
+        namespace = self._namespaces[name]
+        namespace.infra_type = infra_type
+        namespace.infra_entry = entry
+        if description:
+            namespace.docmodel = DocModel(description=description)
 
     def filter(
         self,
@@ -399,6 +439,8 @@ class Registry:
             new_ns = NamespaceModel(
                 name=ns_model.name, obj=ns_model.obj,
                 docmodel=ns_model.docmodel,
+                infra_type=ns_model.infra_type,
+                infra_entry=ns_model.infra_entry,
             )
             for ts_name, ts_model in ns_model.toolsets.items():
                 ts_key = f"{ns_name}.{ts_name}"
@@ -420,18 +462,8 @@ class Registry:
                 if tools is not None and t_key not in tools:
                     continue
                 new_ns.tools[t_name] = t_model
-            if new_ns.toolsets or new_ns.tools:
+            if new_ns.toolsets or new_ns.tools or new_ns.infra_entry is not None:
                 filtered._namespaces[ns_name] = new_ns
-        # Filter MCP entries
-        for name, entry in self._mcp_entries.items():
-            if namespaces is not None and name not in namespaces:
-                continue
-            filtered._mcp_entries[name] = entry
-        # Filter SDK entries
-        for name, entry in self._sdk_entries.items():
-            if namespaces is not None and name not in namespaces:
-                continue
-            filtered._sdk_entries[name] = entry
         return filtered
 
 

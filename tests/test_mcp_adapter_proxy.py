@@ -64,3 +64,22 @@ class McpAdapterProxyTests(TestCase):
                 result = asyncio.run(func(text="hi"))
                 self.assertEqual(result, {"ok": True})
                 mock_call.assert_called_once()
+
+    def test_register_mcp_tools_fails_fast_when_tool_listing_fails(self) -> None:
+        entry = McpInfra(
+            type="mcp",
+            name="github",
+            transport="stdio",
+            command="dummy",
+        )
+        infra = InfraManager(infras=[entry])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            infra_path = Path(tmp_dir) / "infra.yaml"
+            save_infra(infra, infra_path)
+
+            server = DummyServer()
+            with patch("mtp.adapters.mcp_server.list_tools_sync", side_effect=RuntimeError("unreachable")):
+                mtp = MCPAdapter(aggregate=False, infra_path=infra_path)
+                with self.assertRaisesRegex(RuntimeError, "Failed to load MCP tools for github: unreachable"):
+                    mtp._register_mcp_tools(server, set())

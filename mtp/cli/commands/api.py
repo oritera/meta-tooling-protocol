@@ -11,7 +11,6 @@ import typer
 
 from mtp.adapters import APIAdapter
 from mtp.core.loader import load_all
-from mtp.infra import use_infra, use_registry
 from mtp.infra.models import load_infra
 from mtp.infra.registry import Registry
 from ..shared import console, fail, resolve_infra_path
@@ -37,8 +36,6 @@ def api(
     infra_mgr = load_infra(infra_path)
     registry = Registry()
     load_all(infra_mgr, registry=registry)
-    use_infra(infra_mgr)
-    use_registry(registry)
     os.environ["MTP_INFRA"] = str(infra_path)
     os.environ["MTP_INFRA_PATH"] = str(infra_path)
     try:

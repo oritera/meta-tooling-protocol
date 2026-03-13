@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import types
 
+from mtp.infra import reset_context_registry, set_context_registry
 from mtp.infra.models import InfraManager, PythonInfra, load_infra
 from mtp.infra.registry import Registry
 
@@ -54,14 +55,14 @@ def store_path(path: Path, *, base: Path | None = None) -> str:
 
 def import_module(path: Path, module_name: str, *, namespace_name: str | None = None) -> None:
     if not path.exists():
-        raise RuntimeError(f"Python file not found: {path}")
+        raise FileNotFoundError(f"Python file not found: {path}")
     if path.is_dir():
         init_path = path / "__init__.py"
         if not init_path.exists():
-            raise RuntimeError(f"Python package missing __init__.py: {path}")
+            raise FileNotFoundError(f"Python package missing __init__.py: {path}")
         path = init_path
     if path.suffix.lower() != ".py":
-        raise RuntimeError(f"Python file expected: {path}")
+        raise ValueError(f"Python file expected: {path}")
     _ensure_parent_packages(module_name)
     parent = str(path.parent)
     if parent not in sys.path:
@@ -75,16 +76,16 @@ def import_module(path: Path, module_name: str, *, namespace_name: str | None = 
     else:
         spec = importlib_util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to import Python file: {path}")
+        raise ImportError(f"Unable to import Python file: {path}")
     module = importlib_util.module_from_spec(spec)
     if namespace_name and not hasattr(module, "__namespace__"):  # set by @namespace decorator at import time
         module.__namespace__ = namespace_name
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
+    except Exception:
         sys.modules.pop(module_name, None)
-        raise RuntimeError(f"Failed to import Python file: {exc}") from exc
+        raise
 
 
 def _ensure_parent_packages(module_name: str) -> None:
@@ -108,51 +109,38 @@ def load_tools(
     infra = infra or load_infra()
     loaded: list[str] = []
 
-    # When a custom registry is provided, temporarily swap the global so that
-    # @tool / @namespace decorators executed during module import register into
-    # the correct registry.
+    token = None
     if registry is not None:
-        from mtp.infra import use_registry, get_registry
-        prev = get_registry()
-        use_registry(registry)
+        token = set_context_registry(registry)
     try:
         for entry in infra.python:
             path = resolve_path(entry.path)
             if not path.exists():
-                continue
+                raise FileNotFoundError(f"Python tool '{entry.name}' not found: {path}")
             if path.is_dir():
                 init_path = path / "__init__.py"
                 if not init_path.exists():
-                    continue
+                    raise FileNotFoundError(
+                        f"Python package '{entry.name}' missing __init__.py: {path}"
+                    )
                 path = init_path
             if path.suffix.lower() != ".py":
-                continue
+                raise ValueError(f"Python tool '{entry.name}' must point to a .py file: {path}")
             module_name = _module_name(entry)
             if module_name in sys.modules:
                 if registry is not None:
                     existing_module = sys.modules.pop(module_name)
                     try:
                         import_module(path, module_name, namespace_name=entry.name)
-                    except Exception as exc:
+                    except Exception:
                         sys.modules[module_name] = existing_module
-                        import logging
-                        logging.getLogger(__name__).warning(
-                            "Failed to reload Python tool %s from %s: %s", entry.name, path, exc
-                        )
-                        continue
+                        raise
                 loaded.append(module_name)
                 continue
-            try:
-                import_module(path, module_name, namespace_name=entry.name)
-            except Exception as exc:
-                import logging
-                logging.getLogger(__name__).warning(
-                    "Failed to load Python tool %s from %s: %s", entry.name, path, exc
-                )
-                continue
+            import_module(path, module_name, namespace_name=entry.name)
             loaded.append(module_name)
     finally:
-        if registry is not None:
-            use_registry(prev)
+        if token is not None:
+            reset_context_registry(token)
 
     return loaded

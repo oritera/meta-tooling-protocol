@@ -26,6 +26,7 @@ from mtp.infra.models import (
     MTP_ROOT,
     OpenApiInfra,
     load_infra,
+    resolve_infra_path as resolve_infra_path_model,
     save_infra,
 )
 from mtp.core.docgen import docs as generate_docs
@@ -48,7 +49,7 @@ def _registry_path(path: Path | None = None, use_global: bool = False) -> Path:
         return path.expanduser()
     if use_global:
         return MTP_ROOT / "infra.yaml"
-    return Path.cwd() / "infra.yaml"
+    return resolve_infra_path_model()
 
 
 def _normalize_flag(value: Any) -> bool:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from mtp.infra.models import McpInfra, OpenApiInfra
-from mtp.infra.registry import Registry
+from mtp.infra.registry import Registry, iter_infra_namespaces
 
 
 def _build_registry() -> Registry:
@@ -43,6 +43,18 @@ def _build_registry() -> Registry:
 
 
 class TestRegistryFilter:
+    def test_register_infra_entries_create_namespace_metadata(self):
+        r = _build_registry()
+
+        mcp_ns = r.get_namespace("mcp_srv")
+        assert mcp_ns is not None
+        assert mcp_ns.infra_type == "mcp"
+        assert isinstance(mcp_ns.infra_entry, McpInfra)
+
+        sdk_ns = r.get_namespace("sdk_api")
+        assert sdk_ns is not None
+        assert sdk_ns.infra_type == "openapi"
+        assert isinstance(sdk_ns.infra_entry, OpenApiInfra)
 
     def test_filter_by_namespaces(self):
         """Only keep specified namespaces."""
@@ -82,43 +94,45 @@ class TestRegistryFilter:
         """MCP entries are filtered by namespace whitelist."""
         r = _build_registry()
         filtered = r.filter(namespaces=["mcp_srv"])
-        assert len(filtered.mcp_entries()) == 1
-        assert filtered.get_mcp_entry("mcp_srv") is not None
+        entries = iter_infra_namespaces(filtered, infra_types={"mcp"})
+        assert len(entries) == 1
+        assert entries[0].name == "mcp_srv"
 
     def test_filter_excludes_mcp_entries(self):
         """MCP entries not in namespace whitelist are excluded."""
         r = _build_registry()
         filtered = r.filter(namespaces=["alpha"])
-        assert len(filtered.mcp_entries()) == 0
+        assert iter_infra_namespaces(filtered, infra_types={"mcp"}) == []
 
     def test_filter_preserves_sdk_entries(self):
         """SDK entries are filtered by namespace whitelist."""
         r = _build_registry()
         filtered = r.filter(namespaces=["sdk_api"])
-        assert len(filtered.sdk_entries()) == 1
-        assert filtered.get_sdk_entry("sdk_api") is not None
+        entries = iter_infra_namespaces(filtered, infra_types={"openapi", "grpc"})
+        assert len(entries) == 1
+        assert entries[0].name == "sdk_api"
 
     def test_filter_excludes_sdk_entries(self):
         """SDK entries not in namespace whitelist are excluded."""
         r = _build_registry()
         filtered = r.filter(namespaces=["alpha"])
-        assert len(filtered.sdk_entries()) == 0
+        assert iter_infra_namespaces(filtered, infra_types={"openapi", "grpc"}) == []
 
     def test_filter_empty_result(self):
         """Filter with no matches returns empty registry."""
         r = _build_registry()
         filtered = r.filter(namespaces=["nonexistent"])
         assert filtered.list_namespaces() == []
-        assert len(filtered.mcp_entries()) == 0
-        assert len(filtered.sdk_entries()) == 0
+        assert iter_infra_namespaces(filtered, infra_types={"mcp"}) == []
+        assert iter_infra_namespaces(filtered, infra_types={"openapi", "grpc"}) == []
 
     def test_filter_none_returns_all(self):
         """All None parameters returns a full copy."""
         r = _build_registry()
         filtered = r.filter()
         assert sorted(filtered.list_namespaces()) == sorted(r.list_namespaces())
-        assert len(filtered.mcp_entries()) == len(r.mcp_entries())
-        assert len(filtered.sdk_entries()) == len(r.sdk_entries())
+        assert len(iter_infra_namespaces(filtered, infra_types={"mcp"})) == len(iter_infra_namespaces(r, infra_types={"mcp"}))
+        assert len(iter_infra_namespaces(filtered, infra_types={"openapi", "grpc"})) == len(iter_infra_namespaces(r, infra_types={"openapi", "grpc"}))
 
     def test_filter_combined_namespace_and_toolset(self):
         """Combining namespace and toolset filters."""

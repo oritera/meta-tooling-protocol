@@ -8,6 +8,7 @@ import pytest
 from rich.panel import Panel
 
 from mtp.cli import infra as infra_cli
+from mtp.cli import shared as cli_shared
 from mtp.cli import utils as cli_utils
 from mtp.cli.commands import add as add_cli
 from mtp.core.mcp_registry import (
@@ -36,6 +37,24 @@ def test_show_header_and_cleanup_paths(tmp_path: Path) -> None:
     cli_utils.cleanup_paths(file_path, dir_path)
     assert not file_path.exists()
     assert not dir_path.exists()
+
+
+def test_resolve_infra_path_uses_shared_default_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_infra = tmp_path / "env.yaml"
+    env_infra.write_text("infras: []\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MTP_INFRA", str(env_infra))
+
+    assert cli_shared.resolve_infra_path(None, None, False) == env_infra
+    assert infra_cli._registry_path(None, False) == env_infra
+
+    local_infra = tmp_path / "infra.yaml"
+    local_infra.write_text("infras: []\n", encoding="utf-8")
+    monkeypatch.delenv("MTP_INFRA")
+
+    assert cli_shared.resolve_infra_path(None, None, False) == local_infra
+    assert infra_cli._registry_path(None, False) == local_infra
 
 
 def test_infra_helpers_resolve_spec_config_and_patch_auth(tmp_path: Path) -> None:

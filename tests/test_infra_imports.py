@@ -8,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from mtp.core.docgen import help_doc
+from mtp.core.python_tools import load_tools
 from mtp.infra.models import (
     CmdInfra,
     CmdTool,
@@ -17,6 +18,8 @@ from mtp.infra.models import (
     PythonInfra,
     save_infra,
 )
+from mtp.infra.registry import Registry
+from mtp.runtime import Instance
 
 
 @contextmanager
@@ -40,6 +43,48 @@ def _clear_mtp_attr(name: str) -> None:
 
 
 class InfraImportTests(TestCase):
+    def test_load_tools_raises_for_missing_python_entry(self) -> None:
+        registry = InfraManager(
+            infras=[
+                PythonInfra(
+                    type="python",
+                    name="missing_tools",
+                    path="does-not-exist.py",
+                    module="mtp_dynamic.missing_tools",
+                )
+            ]
+        )
+
+        with self.assertRaises(FileNotFoundError):
+            load_tools(registry, registry=Registry())
+
+    def test_instance_use_raises_when_toolset_instantiation_fails(self) -> None:
+        reg = Registry()
+        reg.register_namespace("broken", None)
+
+        class BrokenToolset:
+            def __init__(self) -> None:
+                raise RuntimeError("boom")
+
+            def ping(self) -> str:
+                return "ok"
+
+        reg.register_toolset("broken", "broken", BrokenToolset)
+        reg.register_tool("broken", "broken", "ping", BrokenToolset.ping)
+
+        from mtp.infra import set_context_registry, reset_context_registry
+
+        token = set_context_registry(reg)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                Instance().use("broken")
+        finally:
+            reset_context_registry(token)
+
+    def test_instance_use_raises_for_unknown_namespace(self) -> None:
+        with self.assertRaisesRegex(KeyError, "Unknown namespace: missing"):
+            Instance().use("missing")
+
     def test_cmd_import_and_call(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

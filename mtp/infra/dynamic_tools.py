@@ -18,8 +18,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from . import get_registry
 from .models import MTP_ROOT
-from .registry import Registry, registry as _default_registry
+from .registry import Registry
 
 __all__ = [
     "register_dynamic_tool",
@@ -138,7 +139,7 @@ def register_dynamic_tool(
     func = _compile_function(code, source_func_name)
 
     register_name = name or source_func_name
-    reg = registry or _default_registry
+    reg = registry or get_registry()
     if toolset:
         reg.register_function(func, name=register_name, namespace=namespace, toolset=toolset)
     else:
@@ -168,7 +169,7 @@ def unregister_dynamic_tool(
     registry: Registry | None = None,
 ) -> dict[str, Any]:
     """Remove a dynamic tool from registry and disk."""
-    reg = registry or _default_registry
+    reg = registry or get_registry()
     if toolset:
         removed = reg.remove_tool(namespace, toolset, tool_name)
     else:
@@ -189,7 +190,7 @@ def search_dynamic_tools(
     registry: Registry | None = None,
 ) -> list[dict[str, Any]]:
     """Search dynamic tools by name/description, optionally filtered by namespace."""
-    reg = registry or _default_registry
+    reg = registry or get_registry()
     results: list[dict[str, Any]] = []
     q = query.lower() if query else None
 
@@ -231,8 +232,8 @@ def load_dynamic_tools(*, registry: Registry | None = None) -> list[str]:
 
     Idempotent: uses ``_loaded`` dict keyed by registry id.
     """
-    reg = registry or _default_registry
-    registry_key: object = id(reg) if reg is not _default_registry else "default"
+    reg = registry or get_registry()
+    registry_key: object = id(reg)
 
     loaded = _loaded.setdefault(registry_key, set())
     registered: list[str] = []

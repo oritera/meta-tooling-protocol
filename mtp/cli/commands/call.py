@@ -78,6 +78,7 @@ class ChildDef:
 class TargetDef:
     kind: Literal["local", "mcp", "openapi"]
     cli_path: tuple[str, ...]
+    invoker: Callable[["CallState", "TargetDef", dict[str, Any], dict[str, str], str | None], Any]
     description: str = ""
     params: tuple[ParamDef, ...] = ()
     local_tool: ToolModel | None = None
@@ -436,6 +437,7 @@ def _local_target(namespace: str, tool: ToolModel, toolset: ToolsetModel | None 
     return TargetDef(
         kind="local",
         cli_path=tuple(path_parts),
+        invoker=_invoke_local_target,
         description=_short_description(tool.docmodel.description),
         params=tuple(params),
         local_tool=tool,
@@ -472,6 +474,7 @@ def _mcp_target(namespace: str, tool: ToolInfo, entry: McpInfra) -> TargetDef:
     return TargetDef(
         kind="mcp",
         cli_path=(namespace, tool.name or "unknown"),
+        invoker=_invoke_mcp_target,
         description=_short_description(tool.description),
         params=tuple(params),
         mcp_entry=entry,
@@ -526,6 +529,7 @@ def _openapi_target(namespace: str, toolset: str, operation: dict[str, Any], ent
     return TargetDef(
         kind="openapi",
         cli_path=tuple(path_parts),
+        invoker=_invoke_openapi_target,
         description="\n".join(description_parts),
         params=tuple(params),
         openapi_entry=entry,
@@ -604,28 +608,43 @@ def _sdk_kind(entry: OpenApiInfra) -> str:
     return entry.type or infer_sdk_type(entry)
 
 
+def _namespace_infra_entry(
+    state: CallState,
+    name: str,
+) -> tuple[str | None, McpInfra | OpenApiInfra | None]:
+    model = state.registry.get_namespace(name)
+    if model is None or model.infra_type is None:
+        return None, None
+    return model.infra_type, model.infra_entry
+
+
 def _namespace_kind(state: CallState, name: str) -> str:
-    mcp_entry = state.registry.get_mcp_entry(name)
-    if mcp_entry is not None:
-        return "mcp"
-    sdk_entry = state.registry.get_sdk_entry(name)
-    if sdk_entry is not None:
-        return _sdk_kind(sdk_entry)
-    if any(item.namespace == name for item in state.infra.cmd_entries()):
-        return "cmd"
+    model = state.registry.get_namespace(name)
+    if model is not None and model.infra_type is not None:
+        if model.infra_type in {"python", "cmd"}:
+            return model.infra_type
+        if model.infra_type == "mcp":
+            return "mcp"
+        if model.infra_type in {"openapi", "grpc"}:
+            entry = model.infra_entry
+            if isinstance(entry, OpenApiInfra):
+                return _sdk_kind(entry)
+            return model.infra_type
     return "python"
 
 
 def _namespace_description(state: CallState, name: str) -> str:
     model = state.registry.get_namespace(name)
-    if model is not None:
+    if model is not None and model.infra_type in {None, "python", "cmd"}:
         return _short_description(model.docmodel.description)
-    mcp_entry = state.registry.get_mcp_entry(name)
-    if mcp_entry is not None:
-        return _short_description(mcp_entry.description) or f"transport: {mcp_entry.transport}"
-    sdk_entry = state.registry.get_sdk_entry(name)
-    if sdk_entry is not None:
-        return f"source: {sdk_entry.source}"
+    if model is not None and model.infra_type == "mcp":
+        entry = model.infra_entry
+        if isinstance(entry, McpInfra):
+            return _short_description(entry.description) or f"transport: {entry.transport}"
+    if model is not None and model.infra_type in {"openapi", "grpc"}:
+        entry = model.infra_entry
+        if isinstance(entry, OpenApiInfra):
+            return f"source: {entry.source}"
     return ""
 
 
@@ -636,7 +655,7 @@ def _root_node(state: CallState) -> NodeDef:
             kind=_namespace_kind(state, name),
             description=_namespace_description(state, name),
         )
-        for name in state.registry.list_all_namespaces()
+        for name in state.registry.list_namespaces()
     ]
     return NodeDef(
         kind="root",
@@ -649,8 +668,8 @@ def _root_node(state: CallState) -> NodeDef:
 def _mcp_tools(state: CallState, namespace: str) -> list[ToolInfo]:
     if namespace in state.mcp_tools:
         return state.mcp_tools[namespace]
-    entry = state.registry.get_mcp_entry(namespace)
-    if entry is None:
+    infra_type, entry = _namespace_infra_entry(state, namespace)
+    if infra_type != "mcp" or not isinstance(entry, McpInfra):
         return []
     try:
         tools = list_tools_sync(entry)
@@ -743,8 +762,8 @@ def _resolve_direct_openapi_target(
 
 
 def _openapi_state(state: CallState, namespace: str) -> tuple[OpenApiInfra, dict[str, Any], list[dict[str, Any]], dict[str, str]]:
-    entry = state.registry.get_sdk_entry(namespace)
-    if entry is None:
+    infra_type, entry = _namespace_infra_entry(state, namespace)
+    if infra_type not in {"openapi", "grpc"} or not isinstance(entry, OpenApiInfra):
         raise CallError(f"Unknown OpenAPI namespace: {namespace}")
     if _sdk_kind(entry) != "openapi":
         raise CallError(f"gRPC namespace '{namespace}' is not supported by 'mtp call'")
@@ -920,7 +939,7 @@ def _resolve_openapi_namespace(state: CallState, namespace: str, remaining: list
 def _split_target_path(state: CallState, path_parts: list[str]) -> tuple[str, list[str]]:
     if not path_parts:
         raise CallError("Target path is required")
-    names = set(state.registry.list_all_namespaces())
+    names = set(state.registry.list_namespaces())
     for index in range(len(path_parts), 0, -1):
         candidate = ".".join(path_parts[:index])
         if candidate in names:
@@ -934,13 +953,12 @@ def _resolve_target(state: CallState, path_parts: list[str]) -> ResolveResult:
         return ResolveResult(node=_root_node(state))
     namespace, remaining = _split_target_path(state, path_parts)
     model = state.registry.get_namespace(namespace)
-    if model is not None:
+    if model is not None and model.infra_type in {None, "python", "cmd"}:
         return _resolve_local_namespace(state, namespace, model, remaining)
-    mcp_entry = state.registry.get_mcp_entry(namespace)
-    if mcp_entry is not None:
-        return _resolve_mcp_namespace(state, namespace, mcp_entry, remaining)
-    sdk_entry = state.registry.get_sdk_entry(namespace)
-    if sdk_entry is not None:
+    infra_type, entry = _namespace_infra_entry(state, namespace)
+    if infra_type == "mcp" and isinstance(entry, McpInfra):
+        return _resolve_mcp_namespace(state, namespace, entry, remaining)
+    if infra_type in {"openapi", "grpc"} and isinstance(entry, OpenApiInfra):
         return _resolve_openapi_namespace(state, namespace, remaining)
     raise CallError(f"Unknown namespace: {namespace}")
 
@@ -1089,6 +1107,16 @@ def _invoke_local(target: TargetDef, arguments: dict[str, Any]) -> Any:
     return func(*positional_args, **keyword_args)
 
 
+def _invoke_local_target(
+    _state: CallState,
+    target: TargetDef,
+    arguments: dict[str, Any],
+    _headers: dict[str, str],
+    _base_url: str | None,
+) -> Any:
+    return _invoke_local(target, arguments)
+
+
 def _resolve_openapi_base_url(entry: OpenApiInfra, spec: dict[str, Any], override: str | None) -> str:
     if override:
         return override.rstrip("/")
@@ -1186,6 +1214,22 @@ def _invoke_openapi(
         return response.text
 
 
+def _invoke_openapi_target(
+    state: CallState,
+    target: TargetDef,
+    arguments: dict[str, Any],
+    headers: dict[str, str],
+    base_url: str | None,
+) -> Any:
+    return _invoke_openapi(
+        state,
+        target,
+        arguments,
+        base_url=base_url,
+        headers=headers,
+    )
+
+
 def _invoke_mcp(target: TargetDef, arguments: dict[str, Any], headers: dict[str, str]) -> Any:
     if target.mcp_entry is None or not target.mcp_tool_name:
         raise CallError("MCP target is missing tool metadata")
@@ -1200,6 +1244,16 @@ def _invoke_mcp(target: TargetDef, arguments: dict[str, Any], headers: dict[str,
         raise CallError(f"MCP call failed: {exc}") from exc
 
 
+def _invoke_mcp_target(
+    _state: CallState,
+    target: TargetDef,
+    arguments: dict[str, Any],
+    headers: dict[str, str],
+    _base_url: str | None,
+) -> Any:
+    return _invoke_mcp(target, arguments, headers)
+
+
 def _effective_mcp_entry(entry: McpInfra, headers: dict[str, str]) -> McpInfra:
     if not headers:
         return entry
@@ -1212,8 +1266,8 @@ def _mcp_entry_for_path(state: CallState, path_parts: list[str]) -> tuple[str, M
     if not path_parts:
         return None
     namespace, _remaining = _split_target_path(state, path_parts)
-    entry = state.registry.get_mcp_entry(namespace)
-    if entry is None:
+    infra_type, entry = _namespace_infra_entry(state, namespace)
+    if infra_type != "mcp" or not isinstance(entry, McpInfra):
         return None
     return namespace, entry
 
@@ -1365,16 +1419,12 @@ class CallExecutor:
         self._state = state
 
     def execute(self, call: ResolvedCall) -> Any:
-        if call.target.kind == "local":
-            return _invoke_local(call.target, call.arguments)
-        if call.target.kind == "mcp":
-            return _invoke_mcp(call.target, call.arguments, call.headers)
-        return _invoke_openapi(
+        return call.target.invoker(
             self._state,
             call.target,
             call.arguments,
-            base_url=call.base_url,
-            headers=call.headers,
+            call.headers,
+            call.base_url,
         )
 
 
@@ -1443,7 +1493,7 @@ def _remote_api_post(api_url: str, route: str, payload: BaseModel) -> dict[str, 
         if detail:
             raise CallError(f"Remote API request failed: {exc.response.status_code} {detail}") from exc
         raise CallError(f"Remote API request failed: {exc.response.status_code}") from exc
-    except Exception as exc:
+    except httpx.HTTPError as exc:
         raise CallError(f"Remote API request failed: {exc}") from exc
     try:
         data = response.json()

@@ -101,12 +101,14 @@ from pathlib import Path
 
 from mtp.infra.registry import (
     DocModel,
+    iter_infra_namespaces,
     registry as _doc_registry,
     Registry,
 )
 from mtp.infra.models import MTP_ROOT, load_infra
 from .docgen import (
     DocGenerator,
+    combined_docs,
     doc,
     gendoc,
     render_sections,
@@ -179,90 +181,29 @@ def infra_doc(
     infra_path: Path | None = None,
     registry: Registry | None = None,
 ) -> str:
-    from mtp.infra.models import load_infra as _load_infra_yaml
-
-    infra_mgr = _load_infra_yaml(infra_path if infra_path else None)
-    sections: list[str] = []
-
-    def _match(ns: str, ts: str | None, t: str) -> bool:
-        if namespace and ns != namespace:
-            return False
-        if toolset is not None and ts != toolset:
-            return False
-        if tool is not None and t != tool:
-            return False
-        return True
-
+    infra_mgr = load_infra(infra_path if infra_path else None)
     resolved = registry or _doc_registry
 
-    # Generate SDK documentation (with filtering)
-    sdk_list = list(infra_mgr.sdks) + [e for e in resolved.sdk_entries() if e.name not in {s.name for s in infra_mgr.sdks}]
-    if sdk_list and not any([namespace, toolset, tool]):
-        import sys as _sys
-        _sys.path.insert(0, str(MTP_ROOT / "sdks"))
-        sdk_doc = gendoc(infra_mgr).strip()
-        if sdk_doc:
-            sections.append(sdk_doc)
+    if namespace is not None:
+        return doc(
+            namespace=namespace,
+            toolset=toolset,
+            tool=tool,
+            infra=infra_mgr,
+            registry_override=resolved,
+        )
 
-    # Generate cmd tool documentation
-    if infra_mgr.cmd:
-        cmd_docs = []
-        for entry in infra_mgr.cmd:
-            for tool_entry in entry.tools:
-                if not any([namespace, toolset, tool]) or _match(entry.name, None, tool_entry.name):
-                    desc = tool_entry.description or f"Command-line tool: {tool_entry.command}"
-
-                    call = (
-                        f"result = {entry.name}(args=[...])"
-                        if tool_entry.name == entry.name
-                        else f"result = {entry.name}.{tool_entry.name}(args=[...])"
-                    )
-                    cmd_docs.append(
-                        "\n".join(
-                            [
-                                f"## {entry.name}",
-                                f"### {tool_entry.name}",
-                                desc,
-                                "```python",
-                                f"from mtp.tools import {entry.name}",
-                                call,
-                                "```",
-                            ]
-                        )
-                    )
-        if cmd_docs:
-            sections.append("# Cmd Tools\n\n" + "\n\n".join(cmd_docs))
-
-    # Generate MCP tool documentation
-    mcp_list = list(infra_mgr.mcps) + [e for e in resolved.mcp_entries() if e.name not in {m.name for m in infra_mgr.mcps}]
-    if mcp_list:
-        mcp_docs = []
-        for entry in mcp_list:
-            if not any([namespace, toolset, tool]) or _match(entry.name, None, entry.name):
-                desc = entry.description or f"MCP server: {entry.name}"
-                mcp_docs.append(
-                    f"## {entry.name}\n{desc}\n```python\nfrom mtp.tools import {entry.name}\nresult = {entry.name}.tool_name(arg=value)\n```"
-                )
-        if mcp_docs:
-            sections.append("# MCP Tools\n\n" + "\n\n".join(mcp_docs))
-
-    # Generate manual/registry tool documentation
-    manual_docs_str = docs(
-        namespace=namespace,
-        toolset=toolset,
-        tool=tool,
-        generator="manual",
+    content = combined_docs(
+        infra=infra_mgr,
+        tool=tool or toolset,
         registry_override=resolved,
-    ).strip()
-    if manual_docs_str:
-        sections.append(manual_docs_str)
-
-    if not sections:
-        if any([namespace, toolset, tool]):
+    )
+    marker = content.find("# infra")
+    if marker == -1:
+        if any([toolset, tool]):
             return "No matching infra tools found."
         return "No infra tools registered. Run `mtp add <name>` to register tools."
-
-    return "\n\n".join(sections)
+    return content[marker:].strip()
 
 
 def exec_doc(

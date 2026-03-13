@@ -5,16 +5,19 @@ Runtime primitives for MTP.
 from __future__ import annotations
 
 import asyncio
+import inspect
+import threading
 from contextvars import ContextVar, Token
 from pathlib import Path
 import sys
-from typing import Any, Dict, Optional
-import threading
+from collections.abc import Awaitable, Callable
+from typing import TypeAlias, TypeVar, overload
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from IPython.core.interactiveshell import InteractiveShell
-from IPython.utils.capture import capture_output
+from IPython.utils.capture import CapturedIO, capture_output
 import nbformat
+from nbformat.notebooknode import NotebookNode
 
 from .io import BlockingOutput, Traceback
 
@@ -39,10 +42,17 @@ __all__ = [
     "Token",
 ]
 
+HeapValue: TypeAlias = object
+NotebookData: TypeAlias = dict[str, object]
+ExecHookPayload: TypeAlias = dict[str, object]
+ExecHookResult: TypeAlias = dict[str, object] | None
+ExecHook: TypeAlias = Callable[[str, ExecHookPayload], ExecHookResult | Awaitable[ExecHookResult]]
+T = TypeVar("T")
 
-_current_instance: ContextVar[Optional["Instance"]] = ContextVar("mtp_instance", default=None)
-_global_heap: Dict[str, Any] = {}
-_heap_locks: Dict[str, threading.Lock] = {}
+
+_current_instance: ContextVar[Instance | None] = ContextVar("mtp_instance", default=None)
+_global_heap: dict[str, HeapValue] = {}
+_heap_locks: dict[str, threading.Lock] = {}
 _async_shell_lock = asyncio.Lock()
 
 
@@ -85,20 +95,30 @@ def _track_lock(key: str) -> None:
         instance._held_locks.add(key)
 
 
-def _current_heap() -> Dict[str, Any]:
+def _current_heap() -> dict[str, HeapValue]:
     """Return active heap: current Instance's if set, else _global_heap."""
     inst = _current_instance.get()
     return inst.heap if inst is not None else _global_heap
 
 
-def heap_get(key: str, default: Any = None, lock: bool = False) -> Any:
+@overload
+def heap_get(key: str, default: None = None, lock: bool = False) -> HeapValue | None:
+    ...
+
+
+@overload
+def heap_get(key: str, default: T, lock: bool = False) -> HeapValue | T:
+    ...
+
+
+def heap_get(key: str, default: T | None = None, lock: bool = False) -> HeapValue | T | None:
     if lock:
         _lock_for(key).acquire()
         _track_lock(key)
     return _current_heap().get(key, default)
 
 
-def heap_set(key: str, value: Any) -> Any:
+def heap_set(key: str, value: T) -> T:
     _current_heap()[key] = value
     return value
 
@@ -142,40 +162,22 @@ def heap_try_lock(key: str) -> bool:
     return acquired
 
 
-def _ensure_mtp_toolsets(namespace: str, toolsets: list[str] | None) -> None:
-    """Lazily register MTP's own toolsets into the global registry.
-
-    ``mtp/builtin`` and ``mtp/runtime`` tools are only populated after
-    their respective ``register_*()`` functions run.  This helper
-    triggers them on-demand so callers don't need to care about ordering.
-    """
-    if namespace != "mtp":
-        return
-    all_requested = toolsets is None  # None means "all toolsets"
-    if all_requested or not (set(toolsets) <= {"runtime"}):
-        from mtp.tools.builtins import register_builtin_tools
-        register_builtin_tools()
-    if all_requested or "runtime" in toolsets:
-        from mtp.runtime import register_runtime_tools
-        register_runtime_tools()
-
-
 class Instance(BaseModel):
     """Runtime instance for mtp."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    heap: Dict[str, Any] = Field(default_factory=dict)
-    builtins: Dict[str, Any] = Field(default_factory=dict, exclude=True)
-    notebook_path: Optional[str] = Field(default=None, exclude=True)
-    exec_hook: Optional[Any] = Field(default=None, exclude=True)
-    _shell: Optional[InteractiveShell] = PrivateAttr(default=None)
-    _notebook: Optional[Any] = PrivateAttr(default=None)
+    heap: dict[str, HeapValue] = Field(default_factory=dict)
+    builtins: dict[str, object] = Field(default_factory=dict, exclude=True)
+    notebook_path: str | None = Field(default=None, exclude=True)
+    exec_hook: ExecHook | None = Field(default=None, exclude=True)
+    _shell: InteractiveShell | None = PrivateAttr(default=None)
+    _notebook: NotebookNode | None = PrivateAttr(default=None)
     _held_locks: set[str] = PrivateAttr(default_factory=set)
-    _user_ns: Dict[str, Any] = PrivateAttr(default_factory=dict)
-    _locks: Dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
+    _user_ns: dict[str, object] = PrivateAttr(default_factory=dict)
+    _locks: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
 
-    def __init__(self, **data: Any) -> None:
+    def __init__(self, **data: object) -> None:
         super().__init__(**data)
         if "heap" not in data or data.get("heap") is None:
             self.heap = _global_heap
@@ -191,10 +193,10 @@ class Instance(BaseModel):
         if self.notebook_path:
             self._load_notebook()
 
-    def get_heap(self, key: str) -> Any:
+    def get_heap(self, key: str) -> object | None:
         return self.heap.get(key)
 
-    def register_builtin(self, name: str, value: Any) -> None:
+    def register_builtin(self, name: str, value: object) -> None:
         self.builtins[name] = value
 
     def use(
@@ -223,12 +225,21 @@ class Instance(BaseModel):
         """
         from mtp.infra import get_registry
 
-        _ensure_mtp_toolsets(namespace, toolsets)
+        if namespace == "mtp":
+            all_requested = toolsets is None
+            if all_requested or not (set(toolsets) <= {"runtime"}):
+                from mtp.tools.builtins import register_builtin_tools
+
+                register_builtin_tools()
+            if all_requested or "runtime" in toolsets:
+                from mtp.runtime import register_runtime_tools
+
+                register_runtime_tools()
 
         reg = get_registry()
         ns = reg.get_namespace(namespace)
         if ns is None:
-            return self
+            raise KeyError(f"Unknown namespace: {namespace}")
 
         tools_set = set(tools) if tools is not None else None
 
@@ -253,18 +264,14 @@ class Instance(BaseModel):
                     cls = ts_model.obj
                     inst = toolset_instances.get(cls)
                     if inst is None:
-                        try:
-                            inst = cls()
-                        except Exception:
-                            inst = None
+                        inst = cls()
                         toolset_instances[cls] = inst
-                    if inst is not None:
-                        func = func.__get__(inst, cls)
+                    func = func.__get__(inst, cls)
                 self.builtins.setdefault(t_name, func)
 
         return self
 
-    def last_heap_item(self) -> Any:
+    def last_heap_item(self) -> object | None:
         if not self.heap:
             return None
         return self.heap.get(next(reversed(self.heap)))
@@ -276,7 +283,7 @@ class Instance(BaseModel):
         else:
             self._notebook = nbformat.v4.new_notebook()
 
-    def set_notebook_path(self, path: Optional[str]) -> None:
+    def set_notebook_path(self, path: str | None) -> None:
         self.notebook_path = path
         if path:
             self._load_notebook()
@@ -295,15 +302,19 @@ class Instance(BaseModel):
                 pass
             self._held_locks.discard(key)
 
-    def _notebook_file(self) -> Optional["Path"]:
+    def _notebook_file(self) -> Path | None:
         if not self.notebook_path:
             return None
-        from pathlib import Path
         path = Path(self.notebook_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
-    def _append_blocking(self, code: str, outputs: list[dict[str, Any]], execution_count: Optional[int]) -> None:
+    def _append_blocking(
+        self,
+        code: str,
+        outputs: list[NotebookNode],
+        execution_count: int | None,
+    ) -> None:
         if not self.notebook_path:
             return
         if self._notebook is None:
@@ -318,20 +329,20 @@ class Instance(BaseModel):
 
     @staticmethod
     def _render_cell(
-        captured: Any,
+        captured: CapturedIO,
         *,
-        result: Any,
-        error: Optional[BaseException],
-        tb: Optional["Traceback"],
-    ) -> list[dict[str, Any]]:
-        def _execute_result_data(value: Any) -> dict[str, Any]:
+        result: object,
+        error: BaseException | None,
+        tb: Traceback | None,
+    ) -> list[NotebookNode]:
+        def _execute_result_data(value: object) -> NotebookData:
             if isinstance(value, BaseModel):
                 return {"application/json": value.model_dump()}
             if isinstance(value, dict):
                 return {"application/json": value}
             return {"text/plain": repr(value)}
 
-        outputs: list[dict[str, Any]] = []
+        outputs: list[NotebookNode] = []
         if captured.stdout:
             outputs.append(nbformat.v4.new_output("stream", name="stdout", text=captured.stdout))
         if captured.stderr:
@@ -368,18 +379,20 @@ class Instance(BaseModel):
         self,
         *,
         code: str,
-        builtins: Optional[Dict[str, Any]] = None,
+        builtins: dict[str, object] | None = None,
     ) -> BlockingOutput:
-        # Hook: before_tool_use (sync callback)
+        # Hook: before_tool_use (async-first; sync callables run in thread)
         if self.exec_hook:
-            hr = self.exec_hook("before_tool_use", {"code": code})
+            hr = await self._call_exec_hook("before_tool_use", {"code": code})
             if hr and hr.get("action") == "block":
                 return BlockingOutput(
-                    stdout="", stderr=hr.get("reason", "blocked by hook"),
+                    stdout="",
+                    stderr=str(hr.get("reason", "blocked by hook")),
                     result=None, traceback=None,
                 )
-            if hr and "code" in hr:
-                code = hr["code"]
+            code_override = hr.get("code") if hr else None
+            if isinstance(code_override, str):
+                code = code_override
 
         token = _current_instance.set(self)
         shell = self._shell or InteractiveShell.instance()
@@ -395,7 +408,7 @@ class Instance(BaseModel):
 
         stdout_text = ""
         stderr_text = ""
-        error: Optional[BaseException] = None
+        error: BaseException | None = None
         try:
             async with _async_shell_lock:
                 saved_ns = shell.user_ns
@@ -436,9 +449,9 @@ class Instance(BaseModel):
             traceback=tb,
         )
 
-        # Hook: after_tool_use (sync callback, read-only)
+        # Hook: after_tool_use (async-first, read-only)
         if self.exec_hook:
-            self.exec_hook("after_tool_use", {
+            await self._call_exec_hook("after_tool_use", {
                 "code": code,
                 "stdout": stdout_text[:500],
                 "error": str(error) if error else "",
@@ -446,11 +459,19 @@ class Instance(BaseModel):
 
         return output
 
+    async def _call_exec_hook(self, event: str, payload: ExecHookPayload) -> ExecHookResult:
+        """Invoke exec_hook; async callables are awaited, sync run in thread pool."""
+        if not self.exec_hook:
+            return None
+        if inspect.iscoroutinefunction(self.exec_hook):
+            return await self.exec_hook(event, payload)
+        return await asyncio.to_thread(self.exec_hook, event, payload)
+
     def exec_sync(
         self,
         *,
         code: str,
-        builtins: Optional[Dict[str, Any]] = None,
+        builtins: dict[str, object] | None = None,
     ) -> BlockingOutput:
         """Sync compatibility wrapper for exec().
 
@@ -463,7 +484,7 @@ class Instance(BaseModel):
         return _run_on_bg_loop(self.exec(code=code, builtins=builtins))
 
 
-def get_instance() -> Optional[Instance]:
+def get_instance() -> Instance | None:
     return _current_instance.get()
 
 
@@ -481,11 +502,11 @@ def clear_instance() -> None:
     _current_instance.set(None)
 
 
-def get_global_heap() -> Dict[str, Any]:
+def get_global_heap() -> dict[str, HeapValue]:
     return _global_heap
 
 
-def ensure_instance(instance: Optional[Instance] = None) -> Instance:
+def ensure_instance(instance: Instance | None = None) -> Instance:
     if instance is not None:
         set_instance(instance)
         return instance

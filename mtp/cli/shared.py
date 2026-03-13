@@ -11,6 +11,7 @@ import typer
 from rich.console import Console
 
 from mtp.infra import registry as infra_registry
+from mtp.infra.models import resolve_infra_path as resolve_infra_path_model
 
 
 console = Console()
@@ -51,7 +52,7 @@ def resolve_infra_path(
         return candidate.expanduser()
     if use_global:
         return infra_registry.MTP_ROOT / "infra.yaml"
-    return Path.cwd() / "infra.yaml"
+    return resolve_infra_path_model()
 
 
 def resolve_doc_infra_path(
