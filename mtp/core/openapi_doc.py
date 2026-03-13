@@ -7,6 +7,7 @@ on manual/MCP documentation and the combined_docs entry point.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from pathlib import Path
@@ -54,6 +55,27 @@ def _is_windows_path(source: str, scheme: str) -> bool:
     return len(scheme) == 1 and len(source) >= 3 and source[1] == ":" and source[2] in {"\\", "/"}
 
 
+def _resolve_openapi_refs(spec: dict[str, Any]) -> dict[str, Any]:
+    cloned = copy.deepcopy(spec)
+
+    def _resolve(node: Any, root: dict[str, Any], seen: set[str]) -> Any:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                if ref in seen or not ref.startswith("#/"):
+                    return node
+                target: Any = root
+                for part in ref[2:].split("/"):
+                    target = target[part]
+                return _resolve(copy.deepcopy(target), root, seen | {ref})
+            return {key: _resolve(value, root, seen) for key, value in node.items()}
+        if isinstance(node, list):
+            return [_resolve(item, root, seen) for item in node]
+        return node
+
+    return _resolve(cloned, cloned, set())
+
+
 def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
     text = raw.strip()
     if suffix and suffix.lower() == ".json":
@@ -64,7 +86,7 @@ def _parse_openapi_text(raw: str, suffix: str | None = None) -> dict[str, Any]:
         data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise ValueError("OpenAPI spec must be a JSON/YAML object")
-    return data
+    return _resolve_openapi_refs(data)
 
 
 def _load_openapi_spec(source: str) -> dict[str, Any]:
@@ -132,6 +154,117 @@ def _collect_param_names(param_defs: list[dict[str, Any]] | None) -> list[str]:
     return names
 
 
+def _collect_param_defs(param_defs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    params: list[dict[str, Any]] = []
+    for param in param_defs or []:
+        if not isinstance(param, dict):
+            continue
+        name = param.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        schema = param.get("schema")
+        if not isinstance(schema, dict):
+            schema = {}
+        params.append(
+            {
+                "name": name,
+                "location": param.get("in") or "query",
+                "required": bool(param.get("required")),
+                "description": param.get("description") or "",
+                "schema": schema,
+            }
+        )
+    return params
+
+
+def _request_body_param_defs(operation: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None, bool]:
+    request_body = operation.get("requestBody")
+    if not isinstance(request_body, dict):
+        return [], None, False
+
+    content = request_body.get("content")
+    if not isinstance(content, dict):
+        required = bool(request_body.get("required"))
+        return (
+            [
+                {
+                    "name": "body",
+                    "location": "body",
+                    "required": required,
+                    "description": "Request body",
+                    "schema": {},
+                }
+            ],
+            {},
+            required,
+        )
+    json_content = content.get("application/json")
+    if not isinstance(json_content, dict):
+        required = bool(request_body.get("required"))
+        return (
+            [
+                {
+                    "name": "body",
+                    "location": "body",
+                    "required": required,
+                    "description": "Request body",
+                    "schema": {},
+                }
+            ],
+            {},
+            required,
+        )
+
+    schema = json_content.get("schema")
+    if not isinstance(schema, dict):
+        required = bool(request_body.get("required"))
+        return (
+            [
+                {
+                    "name": "body",
+                    "location": "body",
+                    "required": required,
+                    "description": "Request body",
+                    "schema": {},
+                }
+            ],
+            {},
+            required,
+        )
+
+    required = bool(request_body.get("required"))
+    if schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
+        required_props = set(schema.get("required") or [])
+        params: list[dict[str, Any]] = []
+        for name, prop_schema in schema["properties"].items():
+            if not isinstance(prop_schema, dict):
+                prop_schema = {}
+            params.append(
+                {
+                    "name": name,
+                    "location": "body",
+                    "required": name in required_props,
+                    "description": prop_schema.get("description") or "",
+                    "schema": prop_schema,
+                }
+            )
+        return params, schema, required
+
+    return (
+        [
+            {
+                "name": "body",
+                "location": "body",
+                "required": required,
+                "description": "Request body",
+                "schema": schema,
+            }
+        ],
+        schema,
+        required,
+    )
+
+
 def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
     operations: list[dict[str, Any]] = []
     paths = spec.get("paths") or {}
@@ -141,6 +274,7 @@ def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         path_params = _collect_param_names(item.get("parameters"))
+        path_param_defs = _collect_param_defs(item.get("parameters"))
         for method in ("get", "post", "put", "delete", "patch", "options", "head", "trace"):
             operation = item.get(method)
             if not isinstance(operation, dict):
@@ -153,9 +287,10 @@ def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
                 name = op_id
             else:
                 name = _safe_identifier(f"{method}_{path.replace('{', '').replace('}', '')}")
+            operation_param_defs = _collect_param_defs(operation.get("parameters"))
             op_params = path_params + _collect_param_names(operation.get("parameters"))
-            if operation.get("requestBody"):
-                op_params.append("body")
+            body_param_defs, body_schema, body_required = _request_body_param_defs(operation)
+            op_params.extend(param["name"] for param in body_param_defs)
             operations.append(
                 {
                     "name": _safe_identifier(name),
@@ -165,6 +300,9 @@ def _iter_openapi_operations(spec: dict[str, Any]) -> list[dict[str, Any]]:
                     "summary": operation.get("summary") or "",
                     "description": operation.get("description") or "",
                     "params": op_params,
+                    "parameters": [*path_param_defs, *operation_param_defs, *body_param_defs],
+                    "request_body_schema": body_schema,
+                    "request_body_required": body_required,
                 }
             )
     return operations

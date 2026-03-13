@@ -8,6 +8,7 @@ import typer
 
 from .commands import add as add_commands
 from .commands import api as api_command
+from .commands import call as call_command
 from .commands import doc as doc_command
 from .commands import install as install_command
 from .commands import list_cmd as list_command
@@ -24,6 +25,7 @@ app.add_typer(add_commands.add_app, name="add")
 app.add_typer(registry_commands.registry_app, name="registry")
 
 install_command.register(app)
+call_command.register(app)
 doc_command.register(app)
 list_command.register(app)
 remove_command.register(app)
@@ -46,6 +48,7 @@ add_openapi = add_commands.add_openapi
 add_cmd = add_commands.add_cmd
 add_mcp = add_commands.add_mcp
 add_mcp_entry = add_commands.add_mcp_entry
+call = call_command.call
 push = push_command.push
 
 

@@ -117,3 +117,53 @@ def test_openapi_default_tag_and_grpc_entries(tmp_path: Path) -> None:
     assert "GET /status" in docs
 
     assert openapi_tool_docs(grpc_entry) == []
+
+
+def test_openapi_docs_resolve_component_refs(tmp_path: Path) -> None:
+    openapi_doc_module._OPENAPI_SPEC_CACHE.clear()
+
+    spec_path = _write_text(
+        tmp_path / "ref-spec.yaml",
+        "\n".join(
+            [
+                "openapi: 3.0.0",
+                "info:",
+                "  title: Ref API",
+                "components:",
+                "  parameters:",
+                "    PetId:",
+                "      name: pet_id",
+                "      in: path",
+                "      required: true",
+                "      schema:",
+                "        type: integer",
+                "  schemas:",
+                "    PetUpdate:",
+                "      type: object",
+                "      required: [name]",
+                "      properties:",
+                "        name:",
+                "          type: string",
+                "paths:",
+                "  /pets/{pet_id}:",
+                "    put:",
+                "      operationId: updatePet",
+                "      tags: [pets]",
+                "      parameters:",
+                "        - $ref: '#/components/parameters/PetId'",
+                "      requestBody:",
+                "        required: true",
+                "        content:",
+                "          application/json:",
+                "            schema:",
+                "              $ref: '#/components/schemas/PetUpdate'",
+            ]
+        ),
+    )
+
+    entry = OpenApiInfra(type="openapi", name="refapi", source=str(spec_path))
+    docs = openapi_tool_docs(entry)
+    update_doc = next(item for item in docs if item.name == "updatepet")
+
+    assert update_doc.toolset == "pets"
+    assert update_doc.signature == "def updatepet(pet_id, name)"

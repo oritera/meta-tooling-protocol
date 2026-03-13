@@ -4,9 +4,22 @@ FastAPI adapter for MTP.
 
 from __future__ import annotations
 
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 
+from mtp.cli.commands.call import (
+    CallRequest,
+    CallState,
+    ToolCallRequest,
+    ToolCallResponse,
+    ToolResolveRequest,
+    ToolResolveResponse,
+    _execute_registry_request,
+    _render_registry_request,
+)
 from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.infra import reset_context_registry, set_context_registry
+from mtp.infra.models import InfraManager
 from mtp.infra.registry import Registry
 from mtp.core.utils import exec_blocking
 from .help import exec_description
@@ -34,16 +47,30 @@ class APIAdapter:
         instance: Optional[Instance] = None,
         *,
         registry: Registry | None = None,
+        infra: InfraManager | None = None,
+        infra_path: Path | None = None,
     ) -> None:
         self._instances: dict[str, Instance] = {}
         if instance is not None:
             self._instances["default"] = instance
-        self._registry = registry
+        self._registry = registry or Registry()
+        self._call_state = CallState(
+            infra_path=infra_path or (Path.cwd() / "infra.yaml"),
+            infra=infra or InfraManager(),
+            registry=self._registry,
+        )
 
     def app(self, *, path: str = ""):
         from fastapi import FastAPI
 
-        app = FastAPI(title="mtp", description=exec_description(registry=self._registry))
+        base_path = "/" + path.strip("/") if path.strip("/") else ""
+        app = FastAPI(
+            title="mtp",
+            description=exec_description(registry=self._registry),
+            openapi_url=f"{base_path}/openapi.json",
+            docs_url=f"{base_path}/docs",
+            redoc_url=f"{base_path}/redoc",
+        )
 
         def _get_instance(instance_id: str, *, notebook_path: Optional[str] = None) -> Instance:
             instance = self._instances.get(instance_id)
@@ -55,7 +82,7 @@ class APIAdapter:
             return instance
 
         @app.post(
-            f"{path}/python_exec",
+            f"{base_path}/python_exec",
             response_model=BlockingOutput,
             operation_id="python_exec",
             description=exec_description(registry=self._registry),
@@ -80,4 +107,57 @@ class APIAdapter:
             instance = _get_instance(instance_id, notebook_path=request.notebook_path)
             return await _execute(request, instance)
 
+        @app.post(
+            f"{base_path}/tool_resolve",
+            response_model=ToolResolveResponse,
+            operation_id="tool_resolve",
+            description="Resolve a registry-backed target and render list/help output.",
+        )
+        async def tool_resolve_mtp(request: ToolResolveRequest) -> ToolResolveResponse:
+            token = set_context_registry(self._call_state.registry)
+            try:
+                content = _render_registry_request(
+                    self._call_state,
+                    tuple(request.path_parts),
+                    mode=request.mode,
+                    headers=request.headers,
+                )
+            finally:
+                reset_context_registry(token)
+            return ToolResolveResponse(content=content)
+
+        @app.post(
+            f"{base_path}/tool_call",
+            response_model=ToolCallResponse,
+            operation_id="tool_call",
+            description="Execute a registry-backed tool call through the unified call pipeline.",
+        )
+        async def tool_call_mtp(request: ToolCallRequest) -> ToolCallResponse:
+            token = set_context_registry(self._call_state.registry)
+            try:
+                value = _execute_registry_request(
+                    self._call_state,
+                    CallRequest(
+                        path_parts=tuple(request.path_parts),
+                        json_payload=request.json_payload,
+                        cli_args=tuple(request.cli_args),
+                        headers=request.headers,
+                        base_url=request.base_url,
+                    ),
+                )
+            finally:
+                reset_context_registry(token)
+            return ToolCallResponse(result=_jsonable(value))
+
         return app
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_jsonable(item) for item in value]
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return _jsonable(model_dump())
+    return value
