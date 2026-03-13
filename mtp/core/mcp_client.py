@@ -7,13 +7,18 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
-from typing import Any
+import json
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
+from typing import Any, TypeAlias
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from mtp.infra.models import McpInfra
 
 __all__ = [
+    "ManagedMcpSession",
+    "entry_cache_key",
     "list_tools_sync",
     "call_tool",
     "call_tool_sync",
@@ -21,6 +26,8 @@ __all__ = [
     "ToolInfo",
     "ToolCallResult",
 ]
+
+JsonObject: TypeAlias = dict[str, object]
 
 
 class MCPClientError(RuntimeError):
@@ -72,6 +79,82 @@ class LiveMCPClient:
         return _call_result(result)
 
 
+class ManagedMcpSession:
+    def __init__(self, entry: McpInfra) -> None:
+        self._entry = entry
+        self._stack: AsyncExitStack | None = None
+        self._session: Any | None = None
+        self._connect_lock = asyncio.Lock()
+        self._request_lock = asyncio.Lock()
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    async def connect(self) -> None:
+        if self._closed:
+            raise MCPClientError(f"MCP session is closed: {self._entry.name}")
+        if self._session is not None:
+            return
+
+        async with self._connect_lock:
+            if self._closed:
+                raise MCPClientError(f"MCP session is closed: {self._entry.name}")
+            if self._session is not None:
+                return
+
+            ClientSession, _StdioServerParameters = _resolve_mcp_objects()
+            stack = AsyncExitStack()
+            try:
+                read, write = await _open_transport(self._entry, stack)
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+            except Exception:
+                await stack.aclose()
+                raise
+
+            self._stack = stack
+            self._session = session
+
+    async def list_tools(self) -> list[ToolInfo]:
+        await self.connect()
+        async with self._request_lock:
+            if self._session is None:
+                raise MCPClientError(f"MCP session is not connected: {self._entry.name}")
+            result = await self._session.list_tools()
+            tools = _extract_tools(result)
+            if not tools:
+                raise MCPClientError("Unexpected MCP list_tools response.")
+            return tools
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: JsonObject,
+    ) -> ToolCallResult:
+        await self.connect()
+        async with self._request_lock:
+            if self._session is None:
+                raise MCPClientError(f"MCP session is not connected: {self._entry.name}")
+            result = await self._session.call_tool(tool_name, arguments)
+            return _call_result(result)
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+
+        async with self._connect_lock:
+            if self._closed:
+                return
+            self._closed = True
+            stack = self._stack
+            self._stack = None
+            self._session = None
+            if stack is not None:
+                await stack.aclose()
+
+
 def _normalize_transport(transport: str) -> str:
     value = transport.lower().replace("_", "-")
     if value in {"streamhttp", "stream-http", "streamable-http", "http"}:
@@ -108,6 +191,7 @@ def _resolve_stdio_client():
 
 def _resolve_streamable_http_client():
     candidates = [
+        ("mcp.client.streamable_http", "streamablehttp_client"),
         ("mcp.client.streamable_http", "streamable_http_client"),
         ("mcp.client.streamable_http", "stream_http_client"),
         ("mcp.client.stream_http", "stream_http_client"),
@@ -134,6 +218,10 @@ def _build_stdio_params(entry: McpInfra, StdioServerParameters):
     return StdioServerParameters(**params)
 
 
+def entry_cache_key(entry: McpInfra) -> str:
+    return json.dumps(entry.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+
+
 def _extract_tools(result: Any) -> list[ToolInfo]:
     try:
         return ToolList.model_validate(result).tools
@@ -144,10 +232,9 @@ def _extract_tools(result: Any) -> list[ToolInfo]:
 def _dump_content_item(item: Any) -> dict[str, Any]:
     if isinstance(item, dict):
         return item
-    for attr in ("model_dump", "dict"):
-        method = getattr(item, attr, None)
-        if callable(method):
-            return method()
+    model_dump = getattr(item, "model_dump", None)
+    if callable(model_dump):
+        return model_dump()
     return {"type": getattr(item, "type", "unknown"), "text": getattr(item, "text", str(item))}
 
 
@@ -183,30 +270,45 @@ def _streamable_kwargs(client: Any, headers: dict[str, Any] | None) -> dict[str,
     return {}
 
 
-async def _with_session(entry: McpInfra, call):
-    ClientSession, StdioServerParameters = _resolve_mcp_objects()
+async def _open_transport(
+    entry: McpInfra,
+    stack: AsyncExitStack,
+) -> tuple[Any, Any]:
+    _ClientSession, StdioServerParameters = _resolve_mcp_objects()
     transport = _normalize_transport(entry.transport)
-
-    async def run(client_ctx):
-        async with client_ctx as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                return await call(session)
 
     if transport == "stdio":
         stdio_client = _resolve_stdio_client()
         params = _build_stdio_params(entry, StdioServerParameters)
-        return await run(stdio_client(params))
+        read, write = await stack.enter_async_context(stdio_client(params))
+        return read, write
+
     if not entry.url:
         raise MCPClientError("MCP streamable-http server missing url.")
+
     streamable_http_client = _resolve_streamable_http_client()
     kwargs = _streamable_kwargs(streamable_http_client, entry.headers)
+    values: tuple[Any, ...]
     if kwargs:
         try:
-            return await run(streamable_http_client(entry.url, **kwargs))
+            values = await stack.enter_async_context(streamable_http_client(entry.url, **kwargs))
         except TypeError:
-            return await run(streamable_http_client(entry.url))
-    return await run(streamable_http_client(entry.url))
+            values = await stack.enter_async_context(streamable_http_client(entry.url))
+    else:
+        values = await stack.enter_async_context(streamable_http_client(entry.url))
+
+    if len(values) < 2:
+        raise MCPClientError("Unexpected MCP transport context payload.")
+    return values[0], values[1]
+
+
+async def _with_session(entry: McpInfra, call):
+    ClientSession, _StdioServerParameters = _resolve_mcp_objects()
+    async with AsyncExitStack() as stack:
+        read, write = await _open_transport(entry, stack)
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            return await call(session)
 
 
 async def _with_live_session(entry: McpInfra, callback):

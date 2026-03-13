@@ -26,6 +26,7 @@ from mtp.core.openapi_doc import (
     _openapi_tag_descriptions,
     infer_sdk_type,
 )
+from mtp.core.session_manager import SessionContext
 from mtp.infra import reset_context_registry, set_context_registry
 from mtp.infra.models import InfraManager, McpInfra, OpenApiInfra, load_infra
 from mtp.infra.registry import NamespaceModel, Registry, ToolModel, ToolsetModel
@@ -113,6 +114,7 @@ class CallState:
     openapi_specs: dict[str, dict[str, Any]] = field(default_factory=dict)
     openapi_operations: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     openapi_tag_descriptions: dict[str, dict[str, str]] = field(default_factory=dict)
+    session_context: SessionContext | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,7 @@ class CallRequest:
     cli_args: tuple[str, ...] = ()
     headers: dict[str, str] = field(default_factory=dict)
     base_url: str | None = None
+    session_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,7 @@ class ResolvedCall:
 
 
 class ToolResolveRequest(BaseModel):
+    session_id: str = Field(min_length=1)
     path_parts: list[str] = Field(default_factory=list)
     mode: Literal["list", "help"] = "list"
     headers: dict[str, str] = Field(default_factory=dict)
@@ -143,6 +147,7 @@ class ToolResolveResponse(BaseModel):
 
 
 class ToolCallRequest(BaseModel):
+    session_id: str = Field(min_length=1)
     path_parts: list[str] = Field(default_factory=list)
     json_payload: str | None = None
     cli_args: list[str] = Field(default_factory=list)
@@ -152,6 +157,14 @@ class ToolCallRequest(BaseModel):
 
 class ToolCallResponse(BaseModel):
     result: Any = None
+
+
+class SessionCloseRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+
+
+class SessionCloseResponse(BaseModel):
+    closed: bool
 
 
 def _mcp_node(name: str, description: str, tools: list[ToolInfo]) -> NodeDef:
@@ -671,6 +684,13 @@ def _mcp_tools(state: CallState, namespace: str) -> list[ToolInfo]:
     infra_type, entry = _namespace_infra_entry(state, namespace)
     if infra_type != "mcp" or not isinstance(entry, McpInfra):
         return []
+    if state.session_context is not None:
+        try:
+            tools = run_sync(state.session_context.list_mcp_tools(namespace, entry))
+        except Exception as exc:
+            raise CallError(f"Failed to load MCP tools for '{namespace}': {exc}") from exc
+        state.mcp_tools[namespace] = tools
+        return tools
     try:
         tools = list_tools_sync(entry)
     except Exception as exc:
@@ -972,6 +992,7 @@ def _add_common_options(
     parser.add_argument("--infra", help="Path to infra.yaml")
     parser.add_argument("-g", "--global", dest="use_global", action="store_true", help="Use ~/.mtp/infra.yaml")
     parser.add_argument("--api-url", help="Call a pre-started mtp api endpoint directly")
+    parser.add_argument("--session", dest="session_id", help="Frontend session ID for --api-url requests")
     parser.add_argument("--mcp-url", help="Call a pre-started MCP HTTP endpoint directly")
     parser.add_argument("--json", dest="json_payload", help="Base JSON argument object")
     parser.add_argument("--base-url", help="Override OpenAPI base URL")
@@ -1009,7 +1030,7 @@ def _build_root_help_parser() -> argparse.ArgumentParser:
         "  mtp call calc math add --a 1 --b 2\n"
         "  mtp call calc --json '{\"a\": 1, \"b\": 2}'\n"
         "  mtp call petapi pets listpets --limit 10\n"
-        "  mtp call --api-url http://127.0.0.1:8000 calc math add --a 1 --b 2\n"
+        "  mtp call --api-url http://127.0.0.1:8000 --session demo calc math add --a 1 --b 2\n"
         "  mtp call github.list_repos --json '{\"owner\": \"openai\"}'\n"
         "  mtp call --mcp-url http://127.0.0.1:8000/mcp playwright.browser_navigate --url https://example.com"
     )
@@ -1245,12 +1266,27 @@ def _invoke_mcp(target: TargetDef, arguments: dict[str, Any], headers: dict[str,
 
 
 def _invoke_mcp_target(
-    _state: CallState,
+    state: CallState,
     target: TargetDef,
     arguments: dict[str, Any],
     headers: dict[str, str],
     _base_url: str | None,
 ) -> Any:
+    if state.session_context is not None:
+        if target.mcp_entry is None or not target.mcp_tool_name:
+            raise CallError("MCP target is missing tool metadata")
+        entry = _effective_mcp_entry(target.mcp_entry, headers)
+        try:
+            return run_sync(
+                state.session_context.call_mcp_tool(
+                    entry.name,
+                    entry,
+                    target.mcp_tool_name,
+                    arguments,
+                )
+            )
+        except Exception as exc:
+            raise CallError(f"MCP call failed: {exc}") from exc
     return _invoke_mcp(target, arguments, headers)
 
 
@@ -1286,9 +1322,6 @@ def _to_jsonable(value: Any) -> Any:
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
         return _to_jsonable(model_dump())
-    dict_dump = getattr(value, "dict", None)
-    if callable(dict_dump):
-        return _to_jsonable(dict_dump())
     return str(value)
 
 
@@ -1453,6 +1486,15 @@ def _render_registry_request(
     effective_entry = _effective_mcp_entry(entry, headers)
     planner = CallPlanner(state)
 
+    if state.session_context is not None:
+        try:
+            state.mcp_tools[namespace] = run_sync(
+                state.session_context.list_mcp_tools(namespace, effective_entry)
+            )
+        except Exception as exc:
+            raise CallError(f"Failed to load MCP tools for '{namespace}': {exc}") from exc
+        return planner.render(tuple(normalized_path), mode=mode)
+
     async def _run_render(client) -> str:
         state.mcp_tools[namespace] = await client.list_tools()
         return planner.render(tuple(normalized_path), mode=mode)
@@ -1470,6 +1512,16 @@ def _execute_registry_request(state: CallState, request: CallRequest) -> Any:
     effective_entry = _effective_mcp_entry(entry, request.headers)
     planner = CallPlanner(state)
     normalized_request = replace(request, path_parts=tuple(normalized_path))
+
+    if state.session_context is not None:
+        try:
+            state.mcp_tools[namespace] = run_sync(
+                state.session_context.list_mcp_tools(namespace, effective_entry)
+            )
+        except Exception as exc:
+            raise CallError(f"Failed to load MCP tools for '{namespace}': {exc}") from exc
+        resolved_call = planner.plan(normalized_request)
+        return CallExecutor(state).execute(resolved_call)
 
     async def _run_call(client) -> Any:
         state.mcp_tools[namespace] = await client.list_tools()
@@ -1507,6 +1559,7 @@ def _remote_api_post(api_url: str, route: str, payload: BaseModel) -> dict[str, 
 def _remote_api_render(
     api_url: str,
     *,
+    session_id: str,
     path_parts: list[str],
     mode: Literal["list", "help"],
     headers: dict[str, str],
@@ -1514,7 +1567,7 @@ def _remote_api_render(
     data = _remote_api_post(
         api_url,
         "/tool_resolve",
-        ToolResolveRequest(path_parts=path_parts, mode=mode, headers=headers),
+        ToolResolveRequest(session_id=session_id, path_parts=path_parts, mode=mode, headers=headers),
     )
     content = data.get("content")
     if not isinstance(content, str):
@@ -1523,10 +1576,13 @@ def _remote_api_render(
 
 
 def _remote_api_invoke(api_url: str, request: CallRequest) -> Any:
+    if request.session_id is None:
+        raise CallError("--session is required with --api-url")
     data = _remote_api_post(
         api_url,
         "/tool_call",
         ToolCallRequest(
+            session_id=request.session_id,
             path_parts=list(request.path_parts),
             json_payload=request.json_payload,
             cli_args=list(request.cli_args),
@@ -1551,25 +1607,42 @@ def _call_impl(raw_args: list[str]) -> None:
     _parse_json_arguments(pre_args.json_payload)
     headers = _parse_headers(pre_args.header)
     path_parts = _normalize_path_parts(list(pre_args.path_parts))
+    if pre_args.session_id and not pre_args.api_url:
+        raise CallError("Cannot use --session without --api-url")
     request = CallRequest(
         path_parts=tuple(path_parts),
         json_payload=pre_args.json_payload,
         cli_args=tuple(unknown),
         headers=headers,
         base_url=pre_args.base_url,
+        session_id=pre_args.session_id,
     )
     if pre_args.api_url:
         if pre_args.infra or pre_args.use_global or pre_args.mcp_url:
             raise CallError("Cannot combine --api-url with --infra, --global, or --mcp-url")
+        if not pre_args.session_id:
+            raise CallError("--session is required with --api-url")
         if pre_args.list_commands:
             console.print(
-                _remote_api_render(pre_args.api_url, path_parts=path_parts, mode="list", headers=headers),
+                _remote_api_render(
+                    pre_args.api_url,
+                    session_id=pre_args.session_id,
+                    path_parts=path_parts,
+                    mode="list",
+                    headers=headers,
+                ),
                 markup=False,
             )
             return
         if pre_args.show_help:
             console.print(
-                _remote_api_render(pre_args.api_url, path_parts=path_parts, mode="help", headers=headers),
+                _remote_api_render(
+                    pre_args.api_url,
+                    session_id=pre_args.session_id,
+                    path_parts=path_parts,
+                    mode="help",
+                    headers=headers,
+                ),
                 markup=False,
             )
             return

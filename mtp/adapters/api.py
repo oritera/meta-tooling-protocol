@@ -10,6 +10,8 @@ from pydantic import BaseModel
 from mtp.cli.commands.call import (
     CallRequest,
     CallState,
+    SessionCloseRequest,
+    SessionCloseResponse,
     ToolCallRequest,
     ToolCallResponse,
     ToolResolveRequest,
@@ -23,6 +25,7 @@ from mtp.infra.models import InfraManager, load_infra
 from mtp.infra.registry import Registry
 from mtp.core.utils import exec_blocking
 from mtp.core.loader import load_all
+from mtp.core.session_manager import SessionManager
 from .help import exec_description
 
 __all__ = ["APIAdapter"]
@@ -47,16 +50,37 @@ class APIAdapter:
             self._instances["default"] = instance
         if registry is not None:
             resolved_registry = registry
+            resolved_infra = infra or InfraManager()
         elif infra is not None or infra_path is not None:
+            resolved_infra = infra or load_infra(infra_path)
             resolved_registry = Registry()
-            load_all(infra or load_infra(infra_path), registry=resolved_registry)
+            load_all(resolved_infra, registry=resolved_registry)
         else:
+            resolved_infra = infra or load_infra(infra_path)
             resolved_registry = get_registry()
         self._registry = resolved_registry
         self._call_state = CallState(
             infra_path=infra_path or (Path.cwd() / "infra.yaml"),
-            infra=infra or load_infra(infra_path),
+            infra=resolved_infra,
             registry=self._registry,
+        )
+        self._session_manager = SessionManager(
+            infra_path=self._call_state.infra_path,
+            infra=self._call_state.infra,
+            registry=self._call_state.registry,
+        )
+
+    def _session_state(self, session_id: str) -> CallState:
+        session = self._session_manager.get_or_create(session_id)
+        return CallState(
+            infra_path=self._call_state.infra_path,
+            infra=self._call_state.infra,
+            registry=self._call_state.registry,
+            mcp_tools=session.mcp_tools,
+            openapi_specs=session.openapi_specs,
+            openapi_operations=session.openapi_operations,
+            openapi_tag_descriptions=session.openapi_tag_descriptions,
+            session_context=session,
         )
 
     def app(self, *, path: str = ""):
@@ -122,10 +146,11 @@ class APIAdapter:
             description="Resolve a registry-backed target and render list/help output.",
         )
         async def tool_resolve_mtp(request: ToolResolveRequest) -> ToolResolveResponse:
-            token = set_context_registry(self._call_state.registry)
+            state = self._session_state(request.session_id)
+            token = set_context_registry(state.registry)
             try:
                 content = _render_registry_request(
-                    self._call_state,
+                    state,
                     tuple(request.path_parts),
                     mode=request.mode,
                     headers=request.headers,
@@ -141,21 +166,33 @@ class APIAdapter:
             description="Execute a registry-backed tool call through the unified call pipeline.",
         )
         async def tool_call_mtp(request: ToolCallRequest) -> ToolCallResponse:
-            token = set_context_registry(self._call_state.registry)
+            state = self._session_state(request.session_id)
+            token = set_context_registry(state.registry)
             try:
                 value = _execute_registry_request(
-                    self._call_state,
+                    state,
                     CallRequest(
                         path_parts=tuple(request.path_parts),
                         json_payload=request.json_payload,
                         cli_args=tuple(request.cli_args),
                         headers=request.headers,
                         base_url=request.base_url,
+                        session_id=request.session_id,
                     ),
                 )
             finally:
                 reset_context_registry(token)
             return ToolCallResponse(result=_jsonable(value))
+
+        @app.post(
+            f"{base_path}/session_close",
+            response_model=SessionCloseResponse,
+            operation_id="session_close",
+            description="Close a frontend session and release all downstream MCP sessions.",
+        )
+        async def session_close_mtp(request: SessionCloseRequest) -> SessionCloseResponse:
+            closed = await self._session_manager.close_session(request.session_id)
+            return SessionCloseResponse(closed=closed)
 
         return app
 
@@ -174,7 +211,4 @@ def _jsonable(value: object) -> JsonValue:
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
         return _jsonable(model_dump())
-    dict_dump = getattr(value, "dict", None)
-    if callable(dict_dump):
-        return _jsonable(dict_dump())
     return str(value)
