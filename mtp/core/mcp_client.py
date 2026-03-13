@@ -17,6 +17,7 @@ __all__ = [
     "list_tools_sync",
     "call_tool",
     "call_tool_sync",
+    "with_session_sync",
     "ToolInfo",
     "ToolCallResult",
 ]
@@ -49,6 +50,26 @@ class ToolCallResult(BaseModel):
 
     content: list[dict[str, Any]] = Field(default_factory=list)
     is_error: bool | None = Field(default=None, validation_alias=AliasChoices("isError", "is_error"))
+
+
+class LiveMCPClient:
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    async def list_tools(self) -> list[ToolInfo]:
+        result = await self._session.list_tools()
+        tools = _extract_tools(result)
+        if not tools:
+            raise MCPClientError("Unexpected MCP list_tools response.")
+        return tools
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> ToolCallResult:
+        result = await self._session.call_tool(tool_name, arguments)
+        return _call_result(result)
 
 
 def _normalize_transport(transport: str) -> str:
@@ -188,6 +209,17 @@ async def _with_session(entry: McpInfra, call):
     return await run(streamable_http_client(entry.url))
 
 
+async def _with_live_session(entry: McpInfra, callback):
+    async def run(session: Any):
+        client = LiveMCPClient(session)
+        result = callback(client)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    return await _with_session(entry, run)
+
+
 async def _list_tools_async(entry: McpInfra) -> list[ToolInfo]:
     result = await _with_session(entry, lambda session: session.list_tools())
     tools = _extract_tools(result)
@@ -228,3 +260,7 @@ def call_tool_sync(
     arguments: dict[str, Any],
 ) -> ToolCallResult:
     return _run_sync(_call_tool_async(entry, tool_name, arguments))
+
+
+def with_session_sync(entry: McpInfra, callback):
+    return _run_sync(_with_live_session(entry, callback))

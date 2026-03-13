@@ -129,6 +129,17 @@ def load_tools(
                 continue
             module_name = _module_name(entry)
             if module_name in sys.modules:
+                if registry is not None:
+                    existing_module = sys.modules.pop(module_name)
+                    try:
+                        import_module(path, module_name, namespace_name=entry.name)
+                    except Exception as exc:
+                        sys.modules[module_name] = existing_module
+                        import logging
+                        logging.getLogger(__name__).warning(
+                            "Failed to reload Python tool %s from %s: %s", entry.name, path, exc
+                        )
+                        continue
                 loaded.append(module_name)
                 continue
             try:
