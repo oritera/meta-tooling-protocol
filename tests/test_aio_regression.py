@@ -13,6 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -562,6 +563,14 @@ class TestContextVarPropagation:
         finally:
             _test_ctx.reset(token)
 
+    @pytest.mark.asyncio
+    async def test_run_sync_bg_loop_propagates_contextvar(self):
+        token = _test_ctx.set("run-sync-ctx")
+        try:
+            assert run_sync(_async_read_ctx()) == "run-sync-ctx"
+        finally:
+            _test_ctx.reset(token)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 #  7. mcp_client._run_sync — backward compatibility
@@ -794,6 +803,13 @@ class TestRunOnBgLoop:
 
         assert asyncio.run(main()) == 30
 
+    def test_propagates_contextvars(self):
+        token = _test_ctx.set("bg-loop-ctx")
+        try:
+            assert _run_on_bg_loop(_async_read_ctx()) == "bg-loop-ctx"
+        finally:
+            _test_ctx.reset(token)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # 11. Timeout — run_sync edge cases
@@ -857,6 +873,30 @@ class TestIsAsyncCallableEdgeCases:
 
     def test_builtin(self):
         assert is_async_callable(len) is False
+
+
+class TestExecCwdContext:
+    def test_exec_sync_uses_context_cwd(self, tmp_path):
+        from mtp.runtime.runtime import Instance, reset_exec_cwd, set_exec_cwd
+
+        project = tmp_path / "project"
+        project.mkdir()
+        token = set_exec_cwd(project)
+        try:
+            inst = Instance()
+            output = inst.exec_sync(
+                code=(
+                    "from pathlib import Path\n"
+                    "Path('marker.txt').write_text('ok', encoding='utf-8')\n"
+                    "result = str(Path.cwd())"
+                )
+            )
+        finally:
+            reset_exec_cwd(token)
+
+        assert output.traceback is None
+        assert Path(output.result) == project
+        assert (project / "marker.txt").read_text(encoding="utf-8") == "ok"
 
     def test_class_with_sync_call(self):
         class Foo:

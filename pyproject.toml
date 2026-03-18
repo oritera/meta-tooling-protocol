@@ -23,6 +23,7 @@ dependencies = [
     "IPython>=8.0.0",
     "nbformat>=5.0.0",
     "docstring-parser>=0.15",
+    "anyio>=4.0.0",
 ]
 
 [project.optional-dependencies]
