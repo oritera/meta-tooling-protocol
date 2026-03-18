@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 import threading
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
 import sys
@@ -51,6 +53,7 @@ T = TypeVar("T")
 
 
 _current_instance: ContextVar[Instance | None] = ContextVar("mtp_instance", default=None)
+_current_exec_cwd: ContextVar[str | None] = ContextVar("mtp_exec_cwd", default=None)
 _global_heap: dict[str, HeapValue] = {}
 _heap_locks: dict[str, threading.Lock] = {}
 _async_shell_lock = asyncio.Lock()
@@ -99,6 +102,34 @@ def _current_heap() -> dict[str, HeapValue]:
     """Return active heap: current Instance's if set, else _global_heap."""
     inst = _current_instance.get()
     return inst.heap if inst is not None else _global_heap
+
+
+def get_exec_cwd() -> Path | None:
+    value = _current_exec_cwd.get()
+    return Path(value) if value else None
+
+
+def set_exec_cwd(path: str | Path | None) -> Token:
+    if path is None:
+        return _current_exec_cwd.set(None)
+    return _current_exec_cwd.set(str(Path(path).expanduser().resolve()))
+
+
+def reset_exec_cwd(token: Token) -> None:
+    _current_exec_cwd.reset(token)
+
+
+@contextmanager
+def _push_cwd(path: Path | None):
+    if path is None:
+        yield
+        return
+    previous = Path.cwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
 
 
 @overload
@@ -409,13 +440,14 @@ class Instance(BaseModel):
         stdout_text = ""
         stderr_text = ""
         error: BaseException | None = None
+        exec_cwd = get_exec_cwd()
         try:
             async with _async_shell_lock:
                 saved_ns = shell.user_ns
                 shell.user_ns = self._user_ns
                 try:
                     try:
-                        with capture_output() as captured:
+                        with _push_cwd(exec_cwd), capture_output() as captured:
                             exec_result = await shell.run_cell_async(code, store_history=True)
                         error = exec_result.error_in_exec or exec_result.error_before_exec
                         stdout_text = captured.stdout

@@ -9,6 +9,8 @@ Public API:
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
 import functools
 import inspect
 import threading
@@ -70,8 +72,40 @@ def run_sync(
         if timeout is not None:
             return asyncio.run(asyncio.wait_for(coro, timeout))
         return asyncio.run(coro)
-    future = asyncio.run_coroutine_threadsafe(coro, _get_bg_loop())
+    future = _submit_to_loop(_get_bg_loop(), coro)
     return future.result(timeout=timeout)
+
+
+def _submit_to_loop(
+    loop: asyncio.AbstractEventLoop,
+    coro: Coroutine[Any, Any, T],
+) -> concurrent.futures.Future[T]:
+    """Schedule *coro* on *loop* while preserving current ContextVars."""
+    caller_ctx = contextvars.copy_context()
+    future: concurrent.futures.Future[T] = concurrent.futures.Future()
+
+    def _schedule() -> None:
+        try:
+            try:
+                task = loop.create_task(coro, context=caller_ctx)
+            except TypeError:
+                task = caller_ctx.run(loop.create_task, coro)
+        except Exception as exc:
+            future.set_exception(exc)
+            return
+
+        def _done(done: asyncio.Task[T]) -> None:
+            if future.cancelled():
+                return
+            try:
+                future.set_result(done.result())
+            except Exception as exc:
+                future.set_exception(exc)
+
+        task.add_done_callback(_done)
+
+    loop.call_soon_threadsafe(_schedule)
+    return future
 
 
 def _run_on_bg_loop(
@@ -91,7 +125,7 @@ def _run_on_bg_loop(
         coro: The coroutine to execute.
         timeout: Maximum seconds to wait.  Raises ``TimeoutError`` if exceeded.
     """
-    future = asyncio.run_coroutine_threadsafe(coro, _get_bg_loop())
+    future = _submit_to_loop(_get_bg_loop(), coro)
     return future.result(timeout=timeout)
 
 
