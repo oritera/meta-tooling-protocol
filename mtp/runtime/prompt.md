@@ -16,7 +16,7 @@ The global heap enables **data sharing across different runtime instances**. Use
 
 ## python_exec
 
-Execute Python code in a persistent runtime context. Assign the final value to `result` to return structured data.
+Execute Python code in a persistent runtime context. The last expression value is automatically returned. Use `print()` for stdout output.
 
 **Signature:**
 ```python
@@ -25,85 +25,89 @@ python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput
 
 **Basic Usage:**
 ```python
-# Simple execution
-code = "x = 1\nresult = x + 1"
+# Last expression is returned automatically
+code = "x = 1\nx + 1"
 # Returns: BlockingOutput(stdout="", stderr="", result=2, traceback=None)
 
 # Persistent context - variables remain in memory
 python_exec(code="counter = 1")
-python_exec(code="counter += 1\nresult = counter")  # result=2
+python_exec(code="counter += 1\ncounter")  # result=2
 
 # Objects persist across calls
 python_exec(code="data = {'items': []}")
 python_exec(code="data['items'].append('first')")
-python_exec(code="data['items'].append('second')\nresult = data")
+python_exec(code="data['items'].append('second')\ndata")
 # result={'items': ['first', 'second']}
 ```
 
 **Access Infra Tools:**
 ```python
 python_exec(code='''
-from mtp.tools import mytools
-result = mytools.math.add(a=1, b=2)
+from mtp.infra import mytools
+mytools.math.add(a=1, b=2)
 ''')
 ```
 
 ## Infra Tools
 
-All registered tools are available via `from mtp.tools import <name>`:
+All registered tools are available via `from mtp.infra import <name>`:
+
+> **Note**: The last expression in your code is automatically returned as the `result` field. No need to assign to a special variable.
 
 ### Cmd Tools (infra type: cmd)
 ```python
-from mtp.tools import gogo
-result = gogo(args=["--version"])
+from mtp.infra import gogo
+gogo(args=["--version"])
 ```
 
 ### MCP Tools (infra type: mcp)
 ```python
-from mtp.tools import github
-result = github.list_repos(owner="anthropics")
+from mtp.infra import github
+github.list_repos(owner="anthropics")
 ```
 
 ### OpenAPI SDKs (infra type: openapi)
 ```python
-from mtp.tools import myapi
+from mtp.infra import myapi
 # Use help(myapi) to explore generated SDK
 help(myapi)
 ```
 
 ### Python Tools (infra type: python)
 ```python
-from mtp.tools import mytools
-result = mytools.math.add(a=1, b=2)
+from mtp.infra import mytools
+mytools.math.add(a=1, b=2)
 ```
 
 ## Progressive Discovery
 
-Use `doc()` to get MTP tool documentation, and `help()` / `dir()` to explore Python objects:
+Use `docs()` to get MTP tool documentation, and `help()` / `dir()` to explore Python objects:
 
 ```python
+from mtp.core.docgen import docs
+
 # Get all MTP tools documentation
-doc()
+docs()
 
 # Get specific namespace documentation
-doc('mtp')
+docs('mtp')
 
 # Get specific toolset documentation
-doc('mtp', 'runtime')
+docs('mtp', 'runtime')
 
 # Get specific tool documentation
-doc(tool='python_exec')
+docs(tool='python_exec')
 
 # Explore infra tools
-from mtp.tools import github
+from mtp.infra import github
 help(github)  # Python's built-in help
 dir(github)   # List available methods
 
 # Use discovered method
-result = github.list_repos(owner="anthropics")
+github.list_repos(owner="anthropics")
 ```
 
-**Note**: `doc()` is for MTP tools, `help()` is Python's built-in for any object.
+**Note**: `docs()` is for MTP tools, `help()` is Python's built-in for any object.
 
 ## Shared Heap - Cross-Instance Data Sharing
 
@@ -137,7 +141,7 @@ Persist execution outputs to a Jupyter notebook:
 
 ```python
 python_exec(
-    code="import matplotlib.pyplot as plt\nplt.plot([1,2,3])\nresult = 'chart created'",
+    code="import matplotlib.pyplot as plt\nplt.plot([1,2,3])\n'chart created'",
     notebook_path="output.ipynb"
 )
 ```
@@ -153,19 +157,18 @@ In MCP, you can call `python_exec` multiple times to process the same object acr
 python_exec(code='''
 import pandas as pd
 df = pd.DataFrame({'name': ['Alice', 'Bob'], 'age': [25, 30]})
-result = f"Created DataFrame with {len(df)} rows"
+f"Created DataFrame with {len(df)} rows"
 ''')
 
 # Request 2: Process the same DataFrame (still in memory)
 python_exec(code='''
 df['age_group'] = df['age'].apply(lambda x: 'young' if x < 30 else 'adult')
-result = df.to_dict()
+df.to_dict()
 ''')
 
 # Request 3: Continue working with the same object
 python_exec(code='''
-summary = df.groupby('age_group').size().to_dict()
-result = summary
+df.groupby('age_group').size().to_dict()
 ''')
 ```
 
@@ -188,10 +191,11 @@ cache = {}
 python_exec(code='''
 # Use pre-loaded model and cache
 if input_key in cache:
-    result = cache[input_key]
+    cache[input_key]
 else:
-    result = model.predict(input_data)
-    cache[input_key] = result
+    prediction = model.predict(input_data)
+    cache[input_key] = prediction
+    prediction
 ''')
 ```
 
@@ -199,10 +203,10 @@ else:
 
 ## Best Practices
 
-1. **Always assign to `result`** - The final value assigned to `result` is returned
+1. **Last expression is returned** - The last expression value is automatically returned as `result`
 2. **Leverage persistent context** - Initialize expensive resources once, reuse across calls
 3. **Use heap for cross-instance sharing** - Share state between independent executions via `heap_set`/`heap_get`
-4. **Import infra tools** - All tools are available via `from mtp.tools import <name>`
+4. **Import infra tools** - All tools are available via `from mtp.infra import <name>`
 5. **Explore dynamically** - Use `help()` and `dir()` to discover available tools
 6. **Design for statefulness** - In MCP, structure workflows to benefit from persistent objects
 7. **Avoid re-initialization** - Keep database connections, ML models, and large data structures in memory

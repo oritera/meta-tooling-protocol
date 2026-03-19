@@ -80,8 +80,8 @@ mtp add python mytools --path ./my_tools.py
 This adds an entry to `infra.yaml`. The tools become available via:
 
 ```python
-from mtp.tools import mytools
-result = mytools.math.add(a=1, b=2)
+from mtp.infra import mytools
+mytools.math.add(a=1, b=2)
 ```
 
 ## Complete Example
@@ -120,14 +120,14 @@ mtp add python analytics --path ./analytics.py
 ```
 
 ```python
-from mtp.tools import analytics
-result = analytics.stats.mean(values=[1.0, 2.0, 3.0, 4.0])
-# result=2.5
+from mtp.infra import analytics
+analytics.stats.mean(values=[1.0, 2.0, 3.0, 4.0])
+# 2.5
 ```
 
 ## Best Practices
 
-1. **Write clear docstrings** - They become the tool's description in `doc()` output
+1. **Write clear docstrings** - They become the tool's description in `docs()` output
 2. **Use type hints** - Parameters and return types are used for schema generation
 3. **Keep tools focused** - Each tool should do one thing well
 4. **Group logically** - Use toolsets to organize related tools within a namespace
