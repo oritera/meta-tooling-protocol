@@ -1,135 +1,153 @@
-# MTP Usage
+---
+name: mtp-usage
+description: Guide for using MTP (Meta Tooling Protocol) to solve problems via python_exec. Covers when to use MTP vs native tools, how to import and chain infra tools, persistent state, progressive discovery, and common patterns. TRIGGER when the user wants to use MTP tools, asks about python_exec, needs to chain multiple tool calls, do data processing, browser automation, file generation, or any multi-step workflow that benefits from a persistent Python runtime. Also trigger when the user is new to MTP and needs guidance on how to approach a task.
+---
 
-## Overview
+# MTP Usage Guide
 
-MTP (Meta Tooling Protocol) provides `python_exec` - a persistent Python runtime that gives you access to all registered infrastructure tools. Code executes in a long-lived process where variables and state persist across calls.
+MTP provides `python_exec` — a persistent Python runtime with access to all registered infrastructure tools. One `python_exec` call can replace 5+ separate tool calls. **Batch first, ask later.**
+
+> This skill covers **when** and **how** to use MTP. For custom tool creation, see `mtp-developer`. The auto-generated tool doc (in the MTP system prompt) covers tool signatures and parameters.
+
+## When to Use MTP
+
+| Scenario | Why MTP Wins |
+|----------|-------------|
+| **Multi-step data pipeline** — read, transform, aggregate, export | One call replaces 5+ tool calls; intermediate data stays in memory |
+| **Chaining tool calls** — fetch API → process → act | Sequential logic in one snippet; no round-trip overhead |
+| **Stateful workflows** — crawl pages, accumulate, summarize | Variables persist; use `heap_set`/`heap_get` for cross-session state |
+| **Complex computation** — math, stats, regex, data wrangling | Full Python stdlib + pip packages |
+| **Browser automation** — navigate, fill, extract, screenshot | Playwright via `from mtp.tools import playwright` |
+| **File generation** — Excel, CSV, images, PDFs | Python libraries (openpyxl, matplotlib, etc.) |
+| **Orchestrating multiple services** — GitHub + DB + API | Import multiple tools, compose in Python |
+
+### Don't Use MTP When
+
+| Scenario | Better Alternative |
+|----------|-------------------|
+| Reading/editing a single local file | Native Read/Edit tools |
+| Simple git operations | Bash `git` commands |
+| One-shot API call with no processing | Direct MCP tool call |
+| User just wants a text answer | Respond directly |
+
+> **Rule of thumb**: 2+ sequential steps, data transformation, or state across calls → MTP. Single atomic action → native tool.
 
 ## python_exec Basics
 
-The `python_exec` MCP tool executes Python code and returns structured output. Assign your final value to `result` to return it.
+Assign to `result` to return data:
 
 ```python
-# Simple computation
 x = 42
-result = x * 2
-# Returns: result=84
-
-# Multi-line with imports
-import json
-data = {"key": "value"}
-result = json.dumps(data, indent=2)
+result = x * 2  # Returns: result=84
 ```
+
+Output fields: `result` (structured data), `stdout`, `stderr`, `traceback` (on error).
 
 ### Persistent State
 
-Variables survive across `python_exec` calls. The runtime stays in memory:
+Variables survive across calls:
 
 ```python
-# Call 1: Initialize
-counter = 0
-data = []
+# Call 1
+df = pd.read_csv("data.csv")
 
-# Call 2: State persists
-counter += 1
-data.append("item")
-result = {"counter": counter, "data": data}
-# result={"counter": 1, "data": ["item"]}
+# Call 2 — df is still in memory
+result = df.describe().to_string()
 ```
 
-### Output Format
+### Shared Heap
 
-`python_exec` returns `BlockingOutput` with fields:
-- `result` - The value assigned to `result` (structured data)
-- `stdout` - Captured print output
-- `stderr` - Captured stderr
-- `traceback` - Error traceback if execution failed
-
-## Importing Infra Tools
-
-All registered tools are available via `from mtp.tools import <name>`:
+Cross-session data sharing:
 
 ```python
+from mtp.runtime import heap_set, heap_get
+
+heap_set("page", {"url": url, "html": html})  # Store
+page = heap_get("page")                        # Retrieve anywhere
+```
+
+## Importing Tools
+
+All registered tools: `from mtp.tools import <name>`
+
+```python
+# MCP tools
 from mtp.tools import github
 result = github.list_repos(owner="anthropics")
-```
 
-There are four tool types:
-
-### MCP Tools
-```python
-from mtp.tools import github
-result = github.list_repos(owner="anthropics")
-```
-
-### OpenAPI SDKs
-```python
+# OpenAPI SDKs
 from mtp.tools import myapi
-help(myapi)  # Explore the generated SDK
-```
+help(myapi)
 
-### Python Tools
-```python
+# Python tools
 from mtp.tools import mytools
 result = mytools.math.add(a=1, b=2)
-```
 
-### CLI Tools
-```python
+# CLI tools
 from mtp.tools import gogo
 result = gogo(args=["--version"])
 ```
 
 ## Progressive Discovery
 
-Use these three levels to explore available tools:
+When you don't know what's available, discover in three levels:
 
-### Level 1: `doc()` - MTP Documentation
 ```python
+# Level 1: Overview
 from mtp.core.docgen import doc
-
-doc()                    # All tools overview
+doc()                    # All tools
 doc('github')            # Specific namespace
-doc('mytools', 'math')   # Specific toolset
-doc(tool='python_exec')  # Specific tool
-```
 
-### Level 2: `dir()` - List Attributes
-```python
+# Level 2: List methods
 from mtp.tools import github
-dir(github)  # ['list_repos', 'create_issue', ...]
+dir(github)              # ['list_repos', 'create_issue', ...]
+
+# Level 3: Full details
+help(github.list_repos)  # Signature, docstring, parameters
 ```
 
-### Level 3: `help()` - Detailed Python Help
+## Patterns
+
+### Batch and Return
+
 ```python
+# GOOD: 1 call instead of 3
 from mtp.tools import github
-help(github.list_repos)  # Full signature, docstring, parameters
+
+repos = github.list_repos(owner="anthropics")
+popular = [r["name"] for r in repos if r["stargazers_count"] > 100]
+result = f"Found {len(popular)} popular repos: {', '.join(popular)}"
 ```
 
-**Pattern**: Start with `doc()` to see what's available, `dir()` to list methods, `help()` for details.
-
-## Shared Heap
-
-The global heap enables data sharing across different runtime instances:
+### Stateful Pipeline
 
 ```python
-from mtp.runtime import heap_set, heap_get
+# Call 1: Load
+import pandas as pd
+df = pd.read_csv("data.csv")
+result = f"Loaded {len(df)} rows"
 
-# Store data (accessible from any instance)
-heap_set("config", {"debug": True, "version": "1.0"})
+# Call 2: Analyze (df persists)
+result = df.describe().to_string()
 
-# Retrieve from any instance
-config = heap_get("config")
+# Call 3: Export (df still here)
+df.to_excel("output.xlsx", index=False)
+result = "Exported"
 ```
 
-Use the heap for:
-- Sharing state between independent `python_exec` calls
-- Coordinating work across multiple agents or sessions
-- Maintaining global application state
+## Scenario Playbook
 
-## Best Practices
+- **"Analyze this CSV and make a chart"** → MTP. pandas + matplotlib in 1-2 calls.
+- **"Crawl this website"** → MTP. Playwright navigate + extract, store in heap.
+- **"Run 3 API calls and combine results"** → MTP. Import tools, call sequentially, merge in Python.
+- **"Generate a PDF report"** → MTP. reportlab/fpdf in Python.
+- **"Fix the typo on line 42"** → Don't use MTP. Native Edit tool.
+- **"Create a GitHub issue"** → MTP if enriching first; direct tool call if simple create.
 
-1. **Always assign to `result`** - This is how you return data from `python_exec`
-2. **Leverage persistence** - Initialize expensive resources once, reuse across calls
-3. **Use `from mtp.tools import`** - Standard pattern for accessing all infra tools
-4. **Discover before using** - Run `doc()` first, then `dir()` and `help()` on specific tools
-5. **Use heap for cross-instance data** - `heap_set`/`heap_get` for sharing between sessions
+## vs Auto-Generated Doc
+
+| | Auto-Generated Doc | This Skill |
+|-|-------------------|------------|
+| **Purpose** | Tool signatures, parameters, return types | When and how to use MTP |
+| **Content** | API reference | Patterns, scenarios, decision rules |
+| **Updates** | Changes when tools change | Stable strategy guide |
