@@ -37,17 +37,102 @@ AI: 我需要读取文件、分析数据、生成报告
 pip install mtp
 ```
 
-### 在 Claude Code 中使用
+### 在 AI 编辑器中使用
+
+先安装工具：
 
 ```bash
-# 添加工具
 mtp add mcp playwright
+```
 
-# 配置 MCP 服务器
+然后按你使用的编辑器配置 MCP 服务器：
+
+#### Claude Code
+
+```bash
 claude mcp add --transport stdio mtp -- 'mtp mcp'
 ```
 
-现在可以直接对话：
+#### Cursor
+
+在 `.cursor/mcp.json`（项目级）或 `~/.cursor/mcp.json`（全局）中添加：
+
+```json
+{
+  "mcpServers": {
+    "mtp": {
+      "command": "uvx",
+      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+    }
+  }
+}
+```
+
+#### Windsurf
+
+编辑 `~/.codeium/windsurf/mcp_config.json`（或点击 Cascade 面板右上角 MCPs 图标 → Configure）：
+
+```json
+{
+  "mcpServers": {
+    "mtp": {
+      "command": "uvx",
+      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+    }
+  }
+}
+```
+
+#### OpenAI Codex CLI
+
+通过命令行添加：
+
+```bash
+codex mcp add mtp -- uvx --from 'meta-tooling-protocol[mcp]' mtp mcp
+```
+
+或编辑 `~/.codex/config.toml`：
+
+```toml
+[mcp_servers.mtp]
+command = "uvx"
+args = ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+```
+
+#### OpenCode
+
+编辑 `~/.config/opencode/opencode.json`：
+
+```json
+{
+  "mcpServers": {
+    "mtp": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+    }
+  }
+}
+```
+
+#### Cline / VS Code
+
+在 `.vscode/mcp.json` 中添加：
+
+```json
+{
+  "mcpServers": {
+    "mtp": {
+      "command": "uvx",
+      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+    }
+  }
+}
+```
+
+> **提示**：所有编辑器的核心命令相同，只是配置文件位置和格式不同。如果已通过 `pip install meta-tooling-protocol[mcp]` 安装，可将 `uvx --from ...` 替换为直接调用 `mtp mcp`。
+
+配置完成后即可直接对话：
 - "用 Playwright 打开百度并截图"
 - "分析这个 CSV 文件并生成报告"
 
