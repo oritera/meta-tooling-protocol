@@ -1,3 +1,8 @@
+---
+name: mtp-developer
+description: Guide for creating custom MTP tools using Python decorators (@namespace, @toolset, @tool). Covers how to define, register, and organize tools into namespaces and toolsets. TRIGGER when the user wants to create, extend, or register custom tools for MTP, write Python tool modules, or add new capabilities to their MTP infra.
+---
+
 # MTP Developer - Creating Custom Tools
 
 ## Overview
