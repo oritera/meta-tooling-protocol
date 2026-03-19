@@ -120,7 +120,7 @@ class BlockingOutput(BaseModel):
     stderr: str = Field(default="", description="Captured stderr")
     result: Optional[Any] = Field(
         default=None,
-        description="Value of result variable",
+        description="Value of last expression, or explicit `result` variable",
     )
     traceback: Optional[Traceback] = Field(None, description="Error traceback")
 

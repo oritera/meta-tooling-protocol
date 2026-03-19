@@ -31,10 +31,45 @@ AI: 我需要读取文件、分析数据、生成报告
 
 ## Quick Start
 
-### 安装
+### 在线安装
 
 ```bash
-pip install mtp
+pip install meta-tooling-protocol
+```
+
+### 离线安装
+
+适用于无网络环境（内网机器、CI 离线节点等）。
+
+**1. 在有网机器上准备离线包**
+
+```bash
+# 构建 wheel
+pip install build
+python -m build
+
+# 下载全部依赖到 dist/deps/
+mkdir -p dist/deps
+pip download -d dist/deps \
+  "pydantic>=2.0.0" "httpx>=0.25.0" "pyyaml>=6.0" "rich>=13.0.0" \
+  "typer>=0.9.0" "IPython>=8.0.0" "nbformat>=5.0.0" "docstring-parser>=0.15"
+
+# 打包成一个压缩包
+tar -czf mtp-offline-0.1.2.tar.gz dist/
+```
+
+**2. 拷贝到目标机器并安装**
+
+```bash
+tar -xzf mtp-offline-0.1.2.tar.gz
+pip install --no-index --find-links dist/deps --find-links dist meta-tooling-protocol
+```
+
+安装完成后验证：
+
+```bash
+mtp --help
+python -c "import mtp; print('OK')"
 ```
 
 ### 在 AI 编辑器中使用
@@ -49,8 +84,45 @@ mtp add mcp playwright
 
 #### Claude Code
 
+**方式一：MCP 命令（最简单）**
+
 ```bash
-claude mcp add --transport stdio mtp -- 'mtp mcp'
+claude mcp add --transport stdio mtp -- mtp mcp
+```
+
+**方式二：Claude Code Plugin（推荐，功能更完整）**
+
+Plugin 除了 MCP 服务器外，还提供 Slash Commands 和 Skills：
+
+```bash
+# 直接指定 plugin 目录启动
+claude --plugin-dir ./claude-code-plugin
+```
+
+Plugin 提供的能力：
+
+| 类型 | 名称 | 说明 |
+|------|------|------|
+| MCP | `python_exec` | 持久化 Python 运行时，自动通过 `uvx` 启动 |
+| 命令 | `/mtp:setup` | 安装和配置 MTP 环境 |
+| 命令 | `/mtp:doc` | 查看已注册工具的文档 |
+| 命令 | `/mtp:tools` | 列出所有可用工具 |
+| 命令 | `/mtp:add` | 添加新工具（MCP、OpenAPI、Python、CLI） |
+| Skill | `mtp-usage` | 如何使用 `python_exec`、导入工具、探索 API |
+| Skill | `mtp-developer` | 如何用 `@namespace`/`@toolset`/`@tool` 创建自定义工具 |
+
+> **前置要求**：Plugin 使用 `uvx` 自动下载 MTP，需先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)：
+> - Linux/macOS: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+> - Windows: `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"`
+
+快速体验：
+
+```bash
+claude --plugin-dir ./claude-code-plugin
+# 在 Claude Code 中输入：
+#   /mtp:setup        ← 初始化环境
+#   /mtp:add          ← 添加工具
+#   然后直接对话，AI 会通过 python_exec 调用所有工具
 ```
 
 #### Cursor
@@ -159,9 +231,9 @@ python agent.py "分析数据并导出 Excel"
 AI 会在 `python_exec` 中使用工具：
 
 ```python
-# 从 mtp.tools 导入工具
-from mtp.tools import playwright, github
-result = playwright.goto(url="https://example.com")
+# 从 mtp.infra 导入工具
+from mtp.infra import playwright, github
+playwright.goto(url="https://example.com")
 repos = github.list_repos(owner="anthropics")
 ```
 

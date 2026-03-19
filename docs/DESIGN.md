@@ -53,10 +53,10 @@ MTP 采用**渐进发现（Progressive Discovery）**机制：
 ```python
 """
 Available tools in MTP:
-- mtp.tools.github (MCP) - GitHub API integration
-- mtp.tools.playwright (MCP) - Browser automation
-- mtp.tools.petstore (OpenAPI) - Security platform API
-- mtp.tools.gogo (Command) - Port scanner
+- mtp.infra.github (MCP) - GitHub API integration
+- mtp.infra.playwright (MCP) - Browser automation
+- mtp.infra.petstore (OpenAPI) - Security platform API
+- mtp.infra.gogo (Command) - Port scanner
 
 Use help() and dir() to explore tools.
 """
@@ -68,7 +68,7 @@ AI 通过 Python 内置机制按需获取详细文档：
 
 ```python
 # 探索工具功能
-from mtp.tools import github
+from mtp.infra import github
 print(dir(github))  # 列出所有可用方法
 
 # 获取详细文档

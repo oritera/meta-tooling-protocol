@@ -17,7 +17,7 @@ MTP provides `python_exec` — a persistent Python runtime with access to all re
 | **Chaining tool calls** — fetch API → process → act | Sequential logic in one snippet; no round-trip overhead |
 | **Stateful workflows** — crawl pages, accumulate, summarize | Variables persist; use `heap_set`/`heap_get` for cross-session state |
 | **Complex computation** — math, stats, regex, data wrangling | Full Python stdlib + pip packages |
-| **Browser automation** — navigate, fill, extract, screenshot | Playwright via `from mtp.tools import playwright` |
+| **Browser automation** — navigate, fill, extract, screenshot | Playwright via `from mtp.infra import playwright` |
 | **File generation** — Excel, CSV, images, PDFs | Python libraries (openpyxl, matplotlib, etc.) |
 | **Orchestrating multiple services** — GitHub + DB + API | Import multiple tools, compose in Python |
 
@@ -34,14 +34,14 @@ MTP provides `python_exec` — a persistent Python runtime with access to all re
 
 ## python_exec Basics
 
-Assign to `result` to return data:
+The last expression is automatically returned:
 
 ```python
 x = 42
-result = x * 2  # Returns: result=84
+x * 2  # Returns: result=84
 ```
 
-Output fields: `result` (structured data), `stdout`, `stderr`, `traceback` (on error).
+Output fields: `result` (last expression value), `stdout`, `stderr`, `traceback` (on error).
 
 ### Persistent State
 
@@ -52,7 +52,7 @@ Variables survive across calls:
 df = pd.read_csv("data.csv")
 
 # Call 2 — df is still in memory
-result = df.describe().to_string()
+df.describe().to_string()
 ```
 
 ### Shared Heap
@@ -68,24 +68,24 @@ page = heap_get("page")                        # Retrieve anywhere
 
 ## Importing Tools
 
-All registered tools: `from mtp.tools import <name>`
+All registered tools: `from mtp.infra import <name>`
 
 ```python
 # MCP tools
-from mtp.tools import github
-result = github.list_repos(owner="anthropics")
+from mtp.infra import github
+github.list_repos(owner="anthropics")
 
 # OpenAPI SDKs
-from mtp.tools import myapi
+from mtp.infra import myapi
 help(myapi)
 
 # Python tools
-from mtp.tools import mytools
-result = mytools.math.add(a=1, b=2)
+from mtp.infra import mytools
+mytools.math.add(a=1, b=2)
 
 # CLI tools
-from mtp.tools import gogo
-result = gogo(args=["--version"])
+from mtp.infra import gogo
+gogo(args=["--version"])
 ```
 
 ## Progressive Discovery
@@ -94,12 +94,12 @@ When you don't know what's available, discover in three levels:
 
 ```python
 # Level 1: Overview
-from mtp.core.docgen import doc
-doc()                    # All tools
-doc('github')            # Specific namespace
+from mtp.core.docgen import docs
+docs()                    # All tools
+docs('github')            # Specific namespace
 
 # Level 2: List methods
-from mtp.tools import github
+from mtp.infra import github
 dir(github)              # ['list_repos', 'create_issue', ...]
 
 # Level 3: Full details
@@ -112,11 +112,11 @@ help(github.list_repos)  # Signature, docstring, parameters
 
 ```python
 # GOOD: 1 call instead of 3
-from mtp.tools import github
+from mtp.infra import github
 
 repos = github.list_repos(owner="anthropics")
 popular = [r["name"] for r in repos if r["stargazers_count"] > 100]
-result = f"Found {len(popular)} popular repos: {', '.join(popular)}"
+f"Found {len(popular)} popular repos: {', '.join(popular)}"
 ```
 
 ### Stateful Pipeline
@@ -125,14 +125,14 @@ result = f"Found {len(popular)} popular repos: {', '.join(popular)}"
 # Call 1: Load
 import pandas as pd
 df = pd.read_csv("data.csv")
-result = f"Loaded {len(df)} rows"
+f"Loaded {len(df)} rows"
 
 # Call 2: Analyze (df persists)
-result = df.describe().to_string()
+df.describe().to_string()
 
 # Call 3: Export (df still here)
 df.to_excel("output.xlsx", index=False)
-result = "Exported"
+"Exported"
 ```
 
 ## Scenario Playbook

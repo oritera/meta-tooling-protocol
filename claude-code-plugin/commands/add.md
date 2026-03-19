@@ -40,6 +40,6 @@ mtp list
 
 4. Test the tool via `python_exec`:
 ```python
-from mtp.tools import <name>
+from mtp.infra import <name>
 help(<name>)
 ```

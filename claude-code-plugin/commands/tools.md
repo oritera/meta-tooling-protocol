@@ -12,14 +12,14 @@ List all registered MTP tools and explore their capabilities.
 2. For deeper exploration, use `python_exec` to inspect tools interactively:
 
 ```python
-from mtp.core.docgen import doc
-result = doc()
+from mtp.core.docgen import docs
+docs()
 ```
 
 3. To explore a specific tool's API:
 
 ```python
-from mtp.tools import <name>
+from mtp.infra import <name>
 help(<name>)
 dir(<name>)
 ```

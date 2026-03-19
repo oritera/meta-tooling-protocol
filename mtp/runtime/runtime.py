@@ -461,7 +461,10 @@ class Instance(BaseModel):
         finally:
             _current_instance.reset(token)
 
-        result_value = self._user_ns.get("result")
+        # Use last expression value (IPython semantics); fall back to explicit `result` variable
+        result_value = exec_result.result if exec_result is not None else None
+        if result_value is None:
+            result_value = self._user_ns.get("result")
         tb = Traceback.from_exception(error) if error is not None else None
 
         if self.notebook_path:

@@ -57,11 +57,11 @@ On first start, `uvx` downloads and caches `meta-tooling-protocol[mcp]` automati
 4. Use `python_exec` to run code with access to all registered tools:
 
 ```python
-from mtp.tools import github
-result = github.list_repos(owner="anthropics")
+from mtp.infra import github
+github.list_repos(owner="anthropics")
 ```
 
-5. Explore with `doc()`, `dir()`, and `help()` inside `python_exec`
+5. Explore with `docs()`, `dir()`, and `help()` inside `python_exec`
 
 ## Troubleshooting
 
