@@ -99,6 +99,12 @@ class APIAdapter:
             instance = self._instances.get(instance_id)
             if instance is None:
                 instance = Instance(notebook_path=notebook_path)
+                # Auto-register all registry namespaces as builtins
+                for ns_name in self._registry.list_namespaces():
+                    try:
+                        instance.use(ns_name)
+                    except Exception:
+                        pass
                 self._instances[instance_id] = instance
             elif notebook_path:
                 instance.set_notebook_path(notebook_path)
