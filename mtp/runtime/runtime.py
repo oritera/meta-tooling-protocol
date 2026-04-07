@@ -784,11 +784,14 @@ def heap_try_lock(key: str) -> bool:
 class Instance(BaseModel):
     """Runtime instance for mtp."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
 
     heap: dict[str, HeapValue] = Field(default_factory=dict)
     builtins: dict[str, object] = Field(default_factory=dict, exclude=True)
     notebook_path: str | None = Field(default=None, exclude=True)
+    notebook_mode: str = Field(default="session", exclude=True)
+    serialize_exec: bool = Field(default=True, exclude=True)
+    session_id: str | None = Field(default=None, exclude=True)
     exec_hook: ExecHook | None = Field(default=None, exclude=True)
     _shell: InteractiveShell | None = PrivateAttr(default=None)
     _notebook: NotebookNode | None = PrivateAttr(default=None)
@@ -796,6 +799,7 @@ class Instance(BaseModel):
     _user_ns: dict[str, object] = PrivateAttr(default_factory=dict)
     _locks: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
     _exec_cwd_override: Path | None = PrivateAttr(default=None)
+    _exec_lock: object = PrivateAttr(default=None)
 
     def __init__(self, **data: object) -> None:
         super().__init__(**data)
@@ -810,11 +814,18 @@ class Instance(BaseModel):
         # Enable autoawait so `await` works inside cells
         self._shell.autoawait = True
         self._user_ns = dict(self._shell.user_ns)
+        if self._exec_lock is None:
+            import asyncio
+            self._exec_lock = asyncio.Lock()
         if self.notebook_path:
             self._load_notebook()
 
     def get_heap(self, key: str) -> object | None:
         return self.heap.get(key)
+
+    async def aclose(self) -> None:
+        """Async cleanup hook (no-op for local instances)."""
+        pass
 
     def register_builtin(self, name: str, value: object) -> None:
         self.builtins[name] = value
@@ -1148,21 +1159,6 @@ def reset_instance(token: Token) -> None:
 
 def clear_instance() -> None:
     _current_instance.set(None)
-
-
-def get_exec_cwd() -> Path | None:
-    """Return the current execution working directory, or None."""
-    return _exec_cwd.get()
-
-
-def set_exec_cwd(cwd: Path | None) -> Token:
-    """Set the execution working directory. Returns token for reset."""
-    return _exec_cwd.set(cwd)
-
-
-def reset_exec_cwd(token: Token) -> None:
-    """Reset the execution working directory to its previous value."""
-    _exec_cwd.reset(token)
 
 
 def get_global_heap() -> dict[str, HeapValue]:
