@@ -9,13 +9,10 @@ import contextlib
 import dataclasses
 import inspect
 import os
-<<<<<<< HEAD
-=======
 from pathlib import Path
 import shlex
 import subprocess
 import sys
->>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
@@ -68,13 +65,9 @@ T = TypeVar("T")
 
 
 _current_instance: ContextVar[Instance | None] = ContextVar("mtp_instance", default=None)
-<<<<<<< HEAD
 _current_exec_cwd: ContextVar[str | None] = ContextVar("mtp_exec_cwd", default=None)
-=======
-_exec_cwd: ContextVar[Path | None] = ContextVar("mtp_exec_cwd", default=None)
 _tool_trace_buffer: ContextVar[list[ToolCallTrace] | None] = ContextVar("mtp_tool_trace_buffer", default=None)
 _tool_call_stack: ContextVar[tuple[str, ...]] = ContextVar("mtp_tool_call_stack", default=())
->>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
 _global_heap: dict[str, HeapValue] = {}
 _heap_locks: dict[str, threading.Lock] = {}
 _async_shell_lock = asyncio.Lock()
@@ -1060,14 +1053,8 @@ class Instance(BaseModel):
                             sys.path.insert(0, exec_cwd_str)
                             added_sys_path = True
                     try:
-<<<<<<< HEAD
                         with _push_cwd(exec_cwd), capture_output() as captured:
                             exec_result = await shell.run_cell_async(code, store_history=True)
-=======
-                        with _patch_python_exec_process_calls():
-                            with capture_output() as captured:
-                                exec_result = await shell.run_cell_async(code, store_history=True)
->>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
                         error = exec_result.error_in_exec or exec_result.error_before_exec
                         stdout_text = captured.stdout
                         stderr_text = captured.stderr
