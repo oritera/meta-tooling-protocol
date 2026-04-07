@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from mtp.infra import get_registry
 from mtp.infra.models import InfraManager, load_infra
 from mtp.infra.registry import Registry
@@ -13,6 +15,7 @@ def load_all(
     infra: InfraManager | None = None,
     *,
     registry: Registry | None = None,
+    base: "str | Path | None" = None,
 ) -> list[str]:
     """Load Python, Cmd, MCP, and SDK entries from *infra* into *registry*.
 
