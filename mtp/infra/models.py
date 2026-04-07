@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Annotated, Literal, Mapping, Union, cast
+from typing import Annotated, Literal, Mapping, Union, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import yaml
+
+from ..types import JsonObject
 
 __all__ = [
     "BaseInfraModel",
@@ -85,7 +87,7 @@ class PythonInfra(BaseInfraModel):
     path: str
     module: str | None = None
     description: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: JsonObject = Field(default_factory=dict)
 
 
 class McpInfra(BaseInfraModel):
@@ -102,7 +104,7 @@ class McpInfra(BaseInfraModel):
     description: str | None = None
     registry_type: str | None = None
     package: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: JsonObject = Field(default_factory=dict)
 
 
 class CmdTool(BaseInfraModel):
@@ -113,7 +115,7 @@ class CmdTool(BaseInfraModel):
     env: dict[str, str] = Field(default_factory=dict)
     shell: bool = False
     description: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: JsonObject = Field(default_factory=dict)
 
 
 class CmdInfra(BaseInfraModel):
@@ -127,7 +129,7 @@ class CmdInfra(BaseInfraModel):
     env: dict[str, str] = Field(default_factory=dict)
     shell: bool = False
     description: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: JsonObject = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _ensure_tools(self) -> "CmdInfra":

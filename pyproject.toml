@@ -45,5 +45,8 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 packages = ["mtp", "mtp.core", "mtp.runtime", "mtp.infra", "mtp.adapters", "mtp.cli", "mtp.cli.commands", "mtp.tools", "mtp.tools.builtins"]
 
+[tool.setuptools.package-data]
+"mtp.runtime" = ["*.md"]
+
 [project.scripts]
 mtp = "mtp.cli.app:main"

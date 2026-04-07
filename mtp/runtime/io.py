@@ -13,6 +13,7 @@ __all__ = [
     "BlockingInput",
     "BlockingOutput",
     "InstanceStatus",
+    "ToolCallTrace",
     "Traceback",
     "TracebackFrame",
 ]
@@ -99,6 +100,24 @@ class Traceback(BaseModel):
         return "\n".join(lines)
 
 
+class ToolCallTrace(BaseModel):
+    """Structured trace for an inner MTP tool invocation."""
+
+    call_id: str = Field(..., description="Unique tool call id")
+    parent_call_id: str | None = Field(default=None, description="Parent tool call id")
+    depth: int = Field(default=0, description="Nested call depth")
+    namespace: str = Field(default="", description="Namespace name")
+    toolset: str = Field(default="", description="Toolset name")
+    tool_name: str = Field(default="", description="Tool name")
+    qualified_name: str = Field(default="", description="Qualified tool name")
+    infra_type: str = Field(default="", description="Infra type")
+    args: list[Any] = Field(default_factory=list, description="Positional arguments snapshot")
+    kwargs: dict[str, Any] = Field(default_factory=dict, description="Keyword arguments snapshot")
+    result: Any | None = Field(default=None, description="Result snapshot")
+    error: str = Field(default="", description="Error summary")
+    duration_ms: int = Field(default=0, description="Execution duration in milliseconds")
+
+
 class BlockingOutput(BaseModel):
     """Tool output."""
 
@@ -110,6 +129,7 @@ class BlockingOutput(BaseModel):
                     "stdout": "",
                     "stderr": "",
                     "result": {"ok": True},
+                    "tool_calls": [],
                     "traceback": None,
                 }
             ]
@@ -120,7 +140,11 @@ class BlockingOutput(BaseModel):
     stderr: str = Field(default="", description="Captured stderr")
     result: Optional[Any] = Field(
         default=None,
-        description="Value of last expression, or explicit `result` variable",
+        description="Value of last expression",
+    )
+    tool_calls: list[ToolCallTrace] = Field(
+        default_factory=list,
+        description="Inner MTP tool call traces collected during execution",
     )
     traceback: Optional[Traceback] = Field(None, description="Error traceback")
 

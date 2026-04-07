@@ -11,7 +11,9 @@ import copy
 import json
 import re
 from pathlib import Path
-from typing import TypeAlias, TypedDict
+from typing import TypeAlias
+
+from typing_extensions import TypedDict
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 

@@ -5,15 +5,24 @@ Runtime primitives for MTP.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import inspect
 import os
+<<<<<<< HEAD
+=======
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+>>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from pathlib import Path
-import sys
 from collections.abc import Awaitable, Callable
+from time import perf_counter
 from typing import TypeAlias, TypeVar, overload
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from IPython.core.interactiveshell import InteractiveShell
@@ -21,10 +30,12 @@ from IPython.utils.capture import CapturedIO, capture_output
 import nbformat
 from nbformat.notebooknode import NotebookNode
 
-from .io import BlockingOutput, Traceback
+from .io import BlockingOutput, ToolCallTrace, Traceback
 
 __all__ = [
     "Instance",
+    "ToolCallBlockedError",
+    "ToolCallSpec",
     "get_instance",
     "set_instance",
     "reset_instance",
@@ -41,6 +52,10 @@ __all__ = [
     "heap_release",
     "heap_lock",
     "heap_try_lock",
+    "invoke_exec_hook",
+    "invoke_exec_hook_sync",
+    "run_async_tool_call",
+    "run_sync_tool_call",
     "Token",
 ]
 
@@ -53,10 +68,59 @@ T = TypeVar("T")
 
 
 _current_instance: ContextVar[Instance | None] = ContextVar("mtp_instance", default=None)
+<<<<<<< HEAD
 _current_exec_cwd: ContextVar[str | None] = ContextVar("mtp_exec_cwd", default=None)
+=======
+_exec_cwd: ContextVar[Path | None] = ContextVar("mtp_exec_cwd", default=None)
+_tool_trace_buffer: ContextVar[list[ToolCallTrace] | None] = ContextVar("mtp_tool_trace_buffer", default=None)
+_tool_call_stack: ContextVar[tuple[str, ...]] = ContextVar("mtp_tool_call_stack", default=())
+>>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
 _global_heap: dict[str, HeapValue] = {}
 _heap_locks: dict[str, threading.Lock] = {}
 _async_shell_lock = asyncio.Lock()
+
+
+class ToolCallBlockedError(RuntimeError):
+    """Raised when a before_mtp_tool_call hook blocks a tool invocation."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ToolCallSpec:
+    namespace: str
+    tool_name: str
+    toolset: str = ""
+    qualified_name: str = ""
+    infra_type: str = ""
+
+    @classmethod
+    def from_parts(
+        cls,
+        *,
+        namespace: str,
+        tool_name: str,
+        toolset: str = "",
+        infra_type: str = "",
+    ) -> "ToolCallSpec":
+        parts = [part for part in (namespace, toolset, tool_name) if part]
+        return cls(
+            namespace=namespace,
+            toolset=toolset,
+            tool_name=tool_name,
+            qualified_name=".".join(parts),
+            infra_type=infra_type,
+        )
+
+
+@dataclasses.dataclass(slots=True)
+class _ToolCallScope:
+    call_id: str
+    parent_call_id: str | None
+    depth: int
+    spec: ToolCallSpec
+    args_snapshot: list[object]
+    kwargs_snapshot: dict[str, object]
+    started_at: float
+    token: Token
 
 
 def _lock_for(key: str) -> threading.Lock:
@@ -96,6 +160,537 @@ def _track_lock(key: str) -> None:
     instance = get_instance()
     if instance is not None:
         instance._held_locks.add(key)
+
+
+def _snapshot_runtime_value(value: object) -> object:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, BaseModel):
+        return _snapshot_runtime_value(value.model_dump(mode="json"))
+    if isinstance(value, subprocess.CompletedProcess):
+        return {
+            "args": _snapshot_runtime_value(value.args),
+            "returncode": value.returncode,
+            "stdout": _snapshot_runtime_value(value.stdout),
+            "stderr": _snapshot_runtime_value(value.stderr),
+        }
+    if isinstance(value, subprocess.Popen):
+        return {
+            "args": _snapshot_runtime_value(value.args),
+            "pid": value.pid,
+            "returncode": value.returncode,
+        }
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return _snapshot_runtime_value(model_dump())
+    if isinstance(value, dict):
+        return {str(key): _snapshot_runtime_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_snapshot_runtime_value(item) for item in value]
+    return repr(value)
+
+
+def _snapshot_call_args(args: tuple[object, ...], kwargs: dict[str, object]) -> tuple[list[object], dict[str, object]]:
+    return (
+        [_snapshot_runtime_value(item) for item in args],
+        {key: _snapshot_runtime_value(value) for key, value in kwargs.items()},
+    )
+
+
+def _begin_tool_trace() -> tuple[Token, Token]:
+    trace_token = _tool_trace_buffer.set([])
+    stack_token = _tool_call_stack.set(())
+    return trace_token, stack_token
+
+
+def _end_tool_trace(tokens: tuple[Token, Token]) -> list[ToolCallTrace]:
+    trace_token, stack_token = tokens
+    trace = _tool_trace_buffer.get() or []
+    _tool_call_stack.reset(stack_token)
+    _tool_trace_buffer.reset(trace_token)
+    return trace
+
+
+def _begin_tool_call(
+    spec: ToolCallSpec,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> _ToolCallScope:
+    stack = _tool_call_stack.get()
+    call_id = uuid4().hex
+    token = _tool_call_stack.set((*stack, call_id))
+    args_snapshot, kwargs_snapshot = _snapshot_call_args(args, kwargs)
+    return _ToolCallScope(
+        call_id=call_id,
+        parent_call_id=stack[-1] if stack else None,
+        depth=len(stack),
+        spec=spec,
+        args_snapshot=args_snapshot,
+        kwargs_snapshot=kwargs_snapshot,
+        started_at=perf_counter(),
+        token=token,
+    )
+
+
+def _finish_tool_call(
+    scope: _ToolCallScope,
+    *,
+    result: object | None = None,
+    error: str = "",
+) -> ToolCallTrace | None:
+    duration_ms = int((perf_counter() - scope.started_at) * 1000)
+    record = ToolCallTrace(
+        call_id=scope.call_id,
+        parent_call_id=scope.parent_call_id,
+        depth=scope.depth,
+        namespace=scope.spec.namespace,
+        toolset=scope.spec.toolset,
+        tool_name=scope.spec.tool_name,
+        qualified_name=scope.spec.qualified_name,
+        infra_type=scope.spec.infra_type,
+        args=scope.args_snapshot,
+        kwargs=scope.kwargs_snapshot,
+        result=_snapshot_runtime_value(result),
+        error=error,
+        duration_ms=duration_ms,
+    )
+    _tool_call_stack.reset(scope.token)
+    trace = _tool_trace_buffer.get()
+    if trace is not None:
+        trace.append(record)
+    return record
+
+
+def _tool_hook_payload(
+    scope: _ToolCallScope,
+    *,
+    result: object | None = None,
+    error: str = "",
+    duration_ms: int | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "call_id": scope.call_id,
+        "parent_call_id": scope.parent_call_id,
+        "call_depth": scope.depth,
+        "namespace": scope.spec.namespace,
+        "toolset": scope.spec.toolset,
+        "tool_name": scope.spec.tool_name,
+        "qualified_name": scope.spec.qualified_name,
+        "infra_type": scope.spec.infra_type,
+        "args": list(scope.args_snapshot),
+        "kwargs": dict(scope.kwargs_snapshot),
+    }
+    exec_cwd = get_exec_cwd()
+    if exec_cwd is not None:
+        payload["cwd"] = str(exec_cwd)
+    if result is not None or error:
+        payload["result"] = _snapshot_runtime_value(result)
+        payload["error"] = error
+    if duration_ms is not None:
+        payload["duration_ms"] = duration_ms
+    return payload
+
+
+def _command_token(value: object) -> str:
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    if isinstance(value, Path):
+        return str(value)
+    return str(value)
+
+
+def _format_command(command: object) -> str:
+    if isinstance(command, str):
+        return command
+    if isinstance(command, bytes):
+        return command.decode(errors="replace")
+    if isinstance(command, Path):
+        return str(command)
+    if isinstance(command, (list, tuple)):
+        parts = [_command_token(part) for part in command]
+        if not parts:
+            return ""
+        return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
+    return str(command)
+
+
+def _python_exec_tool_spec(toolset: str, tool_name: str) -> ToolCallSpec:
+    return ToolCallSpec.from_parts(
+        namespace="python_exec",
+        toolset=toolset,
+        tool_name=tool_name,
+        infra_type="python",
+    )
+
+
+def _run_sync_traced_payload_call(
+    spec: ToolCallSpec,
+    payload: dict[str, object],
+    func: Callable[[dict[str, object]], object],
+) -> object:
+    scope = _begin_tool_call(spec, (), payload)
+    try:
+        before = invoke_exec_hook_sync("before_mtp_tool_call", _tool_hook_payload(scope))
+        if before and before.get("action") == "block":
+            reason = str(before.get("reason", "blocked by hook"))
+            _finish_tool_call(scope, error=f"blocked: {reason}")
+            raise ToolCallBlockedError(reason)
+        _, payload = _apply_tool_hook_overrides(before, (), payload)
+        scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args((), payload)
+
+        result = func(payload)
+
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        invoke_exec_hook_sync(
+            "after_mtp_tool_call",
+            _tool_hook_payload(scope, result=result, duration_ms=duration_ms),
+        )
+        _finish_tool_call(scope, result=result)
+        return result
+    except ToolCallBlockedError:
+        raise
+    except Exception as exc:
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        invoke_exec_hook_sync(
+            "after_mtp_tool_call",
+            _tool_hook_payload(
+                scope,
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=duration_ms,
+            ),
+        )
+        _finish_tool_call(scope, error=f"{type(exc).__name__}: {exc}")
+        raise
+
+
+async def _run_async_traced_payload_call(
+    spec: ToolCallSpec,
+    payload: dict[str, object],
+    func: Callable[[dict[str, object]], Awaitable[object]],
+) -> object:
+    scope = _begin_tool_call(spec, (), payload)
+    try:
+        before = await invoke_exec_hook("before_mtp_tool_call", _tool_hook_payload(scope))
+        if before and before.get("action") == "block":
+            reason = str(before.get("reason", "blocked by hook"))
+            _finish_tool_call(scope, error=f"blocked: {reason}")
+            raise ToolCallBlockedError(reason)
+        _, payload = _apply_tool_hook_overrides(before, (), payload)
+        scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args((), payload)
+
+        result = await func(payload)
+
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        await invoke_exec_hook(
+            "after_mtp_tool_call",
+            _tool_hook_payload(scope, result=result, duration_ms=duration_ms),
+        )
+        _finish_tool_call(scope, result=result)
+        return result
+    except ToolCallBlockedError:
+        raise
+    except Exception as exc:
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        await invoke_exec_hook(
+            "after_mtp_tool_call",
+            _tool_hook_payload(
+                scope,
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=duration_ms,
+            ),
+        )
+        _finish_tool_call(scope, error=f"{type(exc).__name__}: {exc}")
+        raise
+
+
+def _subprocess_payload(
+    popenargs: tuple[object, ...],
+    options: dict[str, object],
+) -> dict[str, object]:
+    argv = list(popenargs)
+    next_options = dict(options)
+    if not argv and "args" in next_options:
+        argv = [next_options.pop("args")]
+    command = argv[0] if argv else ""
+    return {
+        "command": _format_command(command),
+        "argv": argv,
+        "options": next_options,
+    }
+
+
+def _subprocess_exec_from_payload(
+    original: Callable[..., object],
+    payload: dict[str, object],
+) -> object:
+    raw_argv = payload.get("argv")
+    options_value = payload.get("options")
+    argv = list(raw_argv) if isinstance(raw_argv, list) else []
+    options = dict(options_value) if isinstance(options_value, dict) else {}
+    if argv:
+        return original(*tuple(argv), **options)
+    return original(payload.get("command", ""), **options)
+
+
+def _asyncio_exec_payload(
+    program: object,
+    argv: tuple[object, ...],
+    options: dict[str, object],
+) -> dict[str, object]:
+    parts = [program, *argv]
+    return {
+        "command": _format_command(parts),
+        "argv": parts,
+        "options": dict(options),
+    }
+
+
+def _system_payload(command: object) -> dict[str, object]:
+    return {"command": _format_command(command)}
+
+
+def _popen_payload(command: object, mode: str, buffering: int) -> dict[str, object]:
+    return {
+        "command": _format_command(command),
+        "mode": mode,
+        "buffering": buffering,
+    }
+
+
+@contextlib.contextmanager
+def _patch_python_exec_process_calls():
+    original_run = subprocess.run
+    original_call = subprocess.call
+    original_check_call = subprocess.check_call
+    original_check_output = subprocess.check_output
+    original_system = os.system
+    original_os_popen = os.popen
+    original_create_exec = asyncio.create_subprocess_exec
+    original_create_shell = asyncio.create_subprocess_shell
+
+    def traced_run(*popenargs, **kwargs):
+        return _run_sync_traced_payload_call(
+            _python_exec_tool_spec("subprocess", "run"),
+            _subprocess_payload(popenargs, kwargs),
+            lambda payload: _subprocess_exec_from_payload(original_run, payload),
+        )
+
+    def traced_call(*popenargs, **kwargs):
+        return _run_sync_traced_payload_call(
+            _python_exec_tool_spec("subprocess", "call"),
+            _subprocess_payload(popenargs, kwargs),
+            lambda payload: _subprocess_exec_from_payload(original_call, payload),
+        )
+
+    def traced_check_call(*popenargs, **kwargs):
+        return _run_sync_traced_payload_call(
+            _python_exec_tool_spec("subprocess", "check_call"),
+            _subprocess_payload(popenargs, kwargs),
+            lambda payload: _subprocess_exec_from_payload(original_check_call, payload),
+        )
+
+    def traced_check_output(*popenargs, **kwargs):
+        return _run_sync_traced_payload_call(
+            _python_exec_tool_spec("subprocess", "check_output"),
+            _subprocess_payload(popenargs, kwargs),
+            lambda payload: _subprocess_exec_from_payload(original_check_output, payload),
+        )
+
+    def traced_system(command: str) -> int:
+        return _run_sync_traced_payload_call(
+            _python_exec_tool_spec("os", "system"),
+            _system_payload(command),
+            lambda payload: original_system(str(payload.get("command", ""))),
+        )
+
+    def traced_os_popen(command: str, mode: str = "r", buffering: int = -1):
+        return _run_sync_traced_payload_call(
+            _python_exec_tool_spec("os", "popen"),
+            _popen_payload(command, mode, buffering),
+            lambda payload: original_os_popen(
+                str(payload.get("command", "")),
+                str(payload.get("mode", "r")),
+                int(payload.get("buffering", -1)),
+            ),
+        )
+
+    async def traced_create_exec(program, *args, **kwargs):
+        return await _run_async_traced_payload_call(
+            _python_exec_tool_spec("asyncio", "create_subprocess_exec"),
+            _asyncio_exec_payload(program, args, kwargs),
+            lambda payload: original_create_exec(
+                *(list(payload.get("argv")) if isinstance(payload.get("argv"), list) else [payload.get("command", "")]),
+                **(dict(payload.get("options")) if isinstance(payload.get("options"), dict) else {}),
+            ),
+        )
+
+    async def traced_create_shell(command, **kwargs):
+        return await _run_async_traced_payload_call(
+            _python_exec_tool_spec("asyncio", "create_subprocess_shell"),
+            {
+                "command": _format_command(command),
+                "options": dict(kwargs),
+            },
+            lambda payload: original_create_shell(
+                str(payload.get("command", "")),
+                **(dict(payload.get("options")) if isinstance(payload.get("options"), dict) else {}),
+            ),
+        )
+
+    subprocess.run = traced_run
+    subprocess.call = traced_call
+    subprocess.check_call = traced_check_call
+    subprocess.check_output = traced_check_output
+    os.system = traced_system
+    os.popen = traced_os_popen
+    asyncio.create_subprocess_exec = traced_create_exec
+    asyncio.create_subprocess_shell = traced_create_shell
+    try:
+        yield
+    finally:
+        subprocess.run = original_run
+        subprocess.call = original_call
+        subprocess.check_call = original_check_call
+        subprocess.check_output = original_check_output
+        os.system = original_system
+        os.popen = original_os_popen
+        asyncio.create_subprocess_exec = original_create_exec
+        asyncio.create_subprocess_shell = original_create_shell
+
+
+def _apply_tool_hook_overrides(
+    overrides: ExecHookResult,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> tuple[tuple[object, ...], dict[str, object]]:
+    if not overrides:
+        return args, kwargs
+    next_args = args
+    next_kwargs = kwargs
+    if "args" in overrides:
+        raw_args = overrides["args"]
+        if not isinstance(raw_args, (list, tuple)):
+            raise TypeError("before_mtp_tool_call hook must return 'args' as a list or tuple")
+        next_args = tuple(raw_args)
+    if "kwargs" in overrides:
+        raw_kwargs = overrides["kwargs"]
+        if not isinstance(raw_kwargs, dict):
+            raise TypeError("before_mtp_tool_call hook must return 'kwargs' as a dict")
+        next_kwargs = {str(key): value for key, value in raw_kwargs.items()}
+    return next_args, next_kwargs
+
+
+async def invoke_exec_hook(event: str, payload: ExecHookPayload) -> ExecHookResult:
+    instance = get_instance()
+    if instance is None or instance.exec_hook is None:
+        return None
+    return await instance._call_exec_hook(event, payload)
+
+
+def invoke_exec_hook_sync(event: str, payload: ExecHookPayload) -> ExecHookResult:
+    from mtp.core.aio import run_sync
+
+    return run_sync(invoke_exec_hook(event, payload))
+
+
+async def run_async_tool_call(
+    spec: ToolCallSpec,
+    func: Callable[..., object],
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+    *,
+    is_async: bool,
+) -> object:
+    from mtp.core.aio import run_in_threadpool
+
+    scope = _begin_tool_call(spec, args, kwargs)
+    try:
+        before = await invoke_exec_hook("before_mtp_tool_call", _tool_hook_payload(scope))
+        if before and before.get("action") == "block":
+            reason = str(before.get("reason", "blocked by hook"))
+            _finish_tool_call(scope, error=f"blocked: {reason}")
+            raise ToolCallBlockedError(reason)
+        args, kwargs = _apply_tool_hook_overrides(before, args, kwargs)
+        scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args(args, kwargs)
+
+        if is_async:
+            result = await func(*args, **kwargs)
+        else:
+            result = await run_in_threadpool(func, *args, **kwargs)
+
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        await invoke_exec_hook(
+            "after_mtp_tool_call",
+            _tool_hook_payload(scope, result=result, duration_ms=duration_ms),
+        )
+        _finish_tool_call(scope, result=result)
+        return result
+    except ToolCallBlockedError:
+        raise
+    except Exception as exc:
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        await invoke_exec_hook(
+            "after_mtp_tool_call",
+            _tool_hook_payload(
+                scope,
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=duration_ms,
+            ),
+        )
+        _finish_tool_call(scope, error=f"{type(exc).__name__}: {exc}")
+        raise
+
+
+def run_sync_tool_call(
+    spec: ToolCallSpec,
+    func: Callable[..., object],
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+    *,
+    is_async: bool,
+) -> object:
+    from mtp.core.aio import run_sync
+
+    scope = _begin_tool_call(spec, args, kwargs)
+    try:
+        before = invoke_exec_hook_sync("before_mtp_tool_call", _tool_hook_payload(scope))
+        if before and before.get("action") == "block":
+            reason = str(before.get("reason", "blocked by hook"))
+            _finish_tool_call(scope, error=f"blocked: {reason}")
+            raise ToolCallBlockedError(reason)
+        args, kwargs = _apply_tool_hook_overrides(before, args, kwargs)
+        scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args(args, kwargs)
+
+        if is_async:
+            result = run_sync(func(*args, **kwargs))
+        else:
+            result = func(*args, **kwargs)
+
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        invoke_exec_hook_sync(
+            "after_mtp_tool_call",
+            _tool_hook_payload(scope, result=result, duration_ms=duration_ms),
+        )
+        _finish_tool_call(scope, result=result)
+        return result
+    except ToolCallBlockedError:
+        raise
+    except Exception as exc:
+        duration_ms = int((perf_counter() - scope.started_at) * 1000)
+        invoke_exec_hook_sync(
+            "after_mtp_tool_call",
+            _tool_hook_payload(
+                scope,
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=duration_ms,
+            ),
+        )
+        _finish_tool_call(scope, error=f"{type(exc).__name__}: {exc}")
+        raise
 
 
 def _current_heap() -> dict[str, HeapValue]:
@@ -207,6 +802,7 @@ class Instance(BaseModel):
     _held_locks: set[str] = PrivateAttr(default_factory=set)
     _user_ns: dict[str, object] = PrivateAttr(default_factory=dict)
     _locks: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
+    _exec_cwd_override: Path | None = PrivateAttr(default=None)
 
     def __init__(self, **data: object) -> None:
         super().__init__(**data)
@@ -279,7 +875,8 @@ class Instance(BaseModel):
             for t_name, t_model in ns.tools.items():
                 if tools_set is not None and t_name not in tools_set:
                     continue
-                self.builtins.setdefault(t_name, t_model.func)
+                wrapped = t_model.wrap_callable(infra_type=ns.infra_type or "")
+                self.builtins.setdefault(t_name, wrapped)
 
         # Toolset-level tools — instantiate class and bind methods
         toolset_instances: dict[type, object] = {}
@@ -298,7 +895,8 @@ class Instance(BaseModel):
                         inst = cls()
                         toolset_instances[cls] = inst
                     func = func.__get__(inst, cls)
-                self.builtins.setdefault(t_name, func)
+                wrapped = t_model.wrap_callable(func, infra_type=ns.infra_type or "")
+                self.builtins.setdefault(t_name, wrapped)
 
         return self
 
@@ -332,6 +930,9 @@ class Instance(BaseModel):
             except RuntimeError:
                 pass
             self._held_locks.discard(key)
+
+    def set_exec_cwd_override(self, cwd: Path | None) -> None:
+        self._exec_cwd_override = cwd
 
     def _notebook_file(self) -> Path | None:
         if not self.notebook_path:
@@ -412,6 +1013,7 @@ class Instance(BaseModel):
         code: str,
         builtins: dict[str, object] | None = None,
     ) -> BlockingOutput:
+        trace_tokens: tuple[Token, Token] | None = None
         # Hook: before_tool_use (async-first; sync callables run in thread)
         if self.exec_hook:
             hr = await self._call_exec_hook("before_tool_use", {"code": code})
@@ -425,6 +1027,7 @@ class Instance(BaseModel):
             if isinstance(code_override, str):
                 code = code_override
 
+        trace_tokens = _begin_tool_trace()
         token = _current_instance.set(self)
         shell = self._shell or InteractiveShell.instance()
 
@@ -444,11 +1047,27 @@ class Instance(BaseModel):
         try:
             async with _async_shell_lock:
                 saved_ns = shell.user_ns
+                original_cwd: str | None = None
+                exec_cwd = self._exec_cwd_override or get_exec_cwd()
+                exec_cwd_str = str(exec_cwd) if exec_cwd is not None else None
+                added_sys_path = False
                 shell.user_ns = self._user_ns
                 try:
+                    if exec_cwd_str:
+                        original_cwd = os.getcwd()
+                        os.chdir(exec_cwd_str)
+                        if exec_cwd_str not in sys.path:
+                            sys.path.insert(0, exec_cwd_str)
+                            added_sys_path = True
                     try:
+<<<<<<< HEAD
                         with _push_cwd(exec_cwd), capture_output() as captured:
                             exec_result = await shell.run_cell_async(code, store_history=True)
+=======
+                        with _patch_python_exec_process_calls():
+                            with capture_output() as captured:
+                                exec_result = await shell.run_cell_async(code, store_history=True)
+>>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
                         error = exec_result.error_in_exec or exec_result.error_before_exec
                         stdout_text = captured.stdout
                         stderr_text = captured.stderr
@@ -457,14 +1076,19 @@ class Instance(BaseModel):
                         captured = None
                         exec_result = None
                 finally:
+                    if added_sys_path:
+                        try:
+                            sys.path.remove(exec_cwd_str)
+                        except ValueError:
+                            pass
+                    if original_cwd is not None:
+                        os.chdir(original_cwd)
                     shell.user_ns = saved_ns
         finally:
             _current_instance.reset(token)
 
-        # Use last expression value (IPython semantics); fall back to explicit `result` variable
+        # Last expression value (IPython semantics)
         result_value = exec_result.result if exec_result is not None else None
-        if result_value is None:
-            result_value = self._user_ns.get("result")
         tb = Traceback.from_exception(error) if error is not None else None
 
         if self.notebook_path:
@@ -477,10 +1101,12 @@ class Instance(BaseModel):
             exec_count = exec_result.execution_count if exec_result is not None else None
             self._append_blocking(code, outputs, exec_count)
 
+        tool_calls = _end_tool_trace(trace_tokens) if trace_tokens is not None else []
         output = BlockingOutput(
             stdout=stdout_text,
             stderr=stderr_text,
             result=result_value,
+            tool_calls=tool_calls,
             traceback=tb,
         )
 
@@ -535,6 +1161,21 @@ def reset_instance(token: Token) -> None:
 
 def clear_instance() -> None:
     _current_instance.set(None)
+
+
+def get_exec_cwd() -> Path | None:
+    """Return the current execution working directory, or None."""
+    return _exec_cwd.get()
+
+
+def set_exec_cwd(cwd: Path | None) -> Token:
+    """Set the execution working directory. Returns token for reset."""
+    return _exec_cwd.set(cwd)
+
+
+def reset_exec_cwd(token: Token) -> None:
+    """Reset the execution working directory to its previous value."""
+    _exec_cwd.reset(token)
 
 
 def get_global_heap() -> dict[str, HeapValue]:

@@ -231,8 +231,8 @@ python agent.py "分析数据并导出 Excel"
 AI 会在 `python_exec` 中使用工具：
 
 ```python
-# 从 mtp.infra 导入工具
-from mtp.infra import playwright, github
+# 从 mtp.tools 导入工具
+from mtp.tools import playwright, github
 playwright.goto(url="https://example.com")
 repos = github.list_repos(owner="anthropics")
 ```
@@ -306,6 +306,7 @@ MTP 是 Agent 时代的包管理器，统一管理所有工具。
 
 | 文档 | 描述 |
 |------|------|
+| [Quick Start](./docs/QUICKSTART.md) | Neo4j 实战教程，演示内存持久化和连续查询 |
 | [CLI 使用指南](./docs/CLI_GUIDE.md) | 命令行工具详细使用方法 |
 | [SDK 使用指南](./docs/SDK_GUIDE.md) | Python SDK 完整 API 参考 |
 | [最佳实践](./docs/BEST_PRACTICES.md) | AI 集成、项目组织、部署指南 |

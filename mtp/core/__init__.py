@@ -4,7 +4,7 @@ MTP core runtime and doc helpers.
 python_exec is a persistent stateful Python runtime. Your session has MEMORY:
 - Variables, objects, and imports persist across all python_exec calls.
 - The heap (heap["key"]) is shared working memory accessible everywhere.
-- Assign to `result` to return structured data to the caller.
+- The last expression value is automatically returned to the caller.
 - Use notebook_path to persist outputs to an .ipynb file.
 - Build solutions incrementally: define in one call, use in the next.
 
@@ -28,7 +28,7 @@ Execute Python code and return stdout/stderr/result.
 
 #### Example
 
-code = "x = 1\nresult = x + 1"
+code = "x = 1\nx + 1"
 ```python
 def exec(self, code: 'str', notebook_path: 'Optional[str]' = None) -> 'BlockingOutput'
 ```
@@ -39,14 +39,14 @@ Cmd tool (infra type: cmd):
 ```python
 from mtp.tools import gogo
 
-result = gogo(args=["--version"])
+gogo(args=["--version"])
 ```
 
 MCP tool (infra type: mcp):
 ```python
 from mtp.tools import github
 
-result = github.list_repos(owner="anthropics")
+github.list_repos(owner="anthropics")
 ```
 
 OpenAPI SDK (infra type: openapi):
@@ -61,7 +61,7 @@ Python tools (infra type: python):
 ```python
 from mtp.tools import mytools
 
-result = mytools.math.add(a=1, b=2)
+mytools.math.add(a=1, b=2)
 ```
 
 Progressive discovery (explore tools dynamically):
@@ -73,25 +73,25 @@ help(github)              # View tool documentation
 dir(github)               # List available methods
 
 # Use discovered method
-result = github.list_repos(owner="anthropics")
+github.list_repos(owner="anthropics")
 ```
 
 Examples:
     from mtp.runtime import Instance
 
     inst = Instance()
-    out = inst.exec(code="x = 1\nresult = x + 1")
-    print(out.result)
+    out = inst.exec(code="x = 1\nx + 1")
+    print(out.result)  # 2
 
     # Persistent context across calls
     inst.exec(code="counter = 1")
-    out = inst.exec(code="counter += 1\nresult = counter")
-    print(out.result)
+    out = inst.exec(code="counter += 1\ncounter")
+    print(out.result)  # 2
 
     # Shared heap helpers
     from mtp.runtime import heap_set, heap_get
     heap_set("job", {"status": "ok"})
-    result = heap_get("job")
+    heap_get("job")
 """
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ __all__ = [
 
 
 def mcp_api_doc() -> str:
-    return "Execute Python in a persistent stateful runtime. Variables and imports survive across calls. Use `from mtp.tools import <tool>` for registered tools. Assign to `result` to return data."
+    return "Execute Python in a persistent stateful runtime. Variables and imports survive across calls. Use `from mtp.tools import <tool>` for registered tools. The last expression value is returned."
 
 
 def mtp_doc() -> str:

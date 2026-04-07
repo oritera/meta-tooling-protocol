@@ -17,7 +17,7 @@ MTP provides `python_exec` — a persistent Python runtime with access to all re
 | **Chaining tool calls** — fetch API → process → act | Sequential logic in one snippet; no round-trip overhead |
 | **Stateful workflows** — crawl pages, accumulate, summarize | Variables persist; use `heap_set`/`heap_get` for cross-session state |
 | **Complex computation** — math, stats, regex, data wrangling | Full Python stdlib + pip packages |
-| **Browser automation** — navigate, fill, extract, screenshot | Playwright via `from mtp.infra import playwright` |
+| **Browser automation** — navigate, fill, extract, screenshot | Playwright via `from mtp.tools import playwright` |
 | **File generation** — Excel, CSV, images, PDFs | Python libraries (openpyxl, matplotlib, etc.) |
 | **Orchestrating multiple services** — GitHub + DB + API | Import multiple tools, compose in Python |
 
@@ -34,14 +34,25 @@ MTP provides `python_exec` — a persistent Python runtime with access to all re
 
 ## python_exec Basics
 
-The last expression is automatically returned:
+Two ways to return data:
+
+- **Last expression** → returned as `result` field (like Jupyter/IPython)
+- **`print()`** → captured as `stdout` field
 
 ```python
+# Last expression → result
 x = 42
-x * 2  # Returns: result=84
+x * 2  # result=84
+
+# print() → stdout
+print("hello")  # stdout="hello\n"
+
+# Both work together
+print("step 1 done")
+{"answer": 42}  # stdout="step 1 done\n", result={"answer": 42}
 ```
 
-Output fields: `result` (last expression value), `stdout`, `stderr`, `traceback` (on error).
+Output fields: `result` (last expression value), `stdout` (print output), `stderr`, `traceback` (on error).
 
 ### Persistent State
 
@@ -68,23 +79,23 @@ page = heap_get("page")                        # Retrieve anywhere
 
 ## Importing Tools
 
-All registered tools: `from mtp.infra import <name>`
+All registered tools: `from mtp.tools import <name>`
 
 ```python
 # MCP tools
-from mtp.infra import github
+from mtp.tools import github
 github.list_repos(owner="anthropics")
 
 # OpenAPI SDKs
-from mtp.infra import myapi
+from mtp.tools import myapi
 help(myapi)
 
 # Python tools
-from mtp.infra import mytools
+from mtp.tools import mytools
 mytools.math.add(a=1, b=2)
 
 # CLI tools
-from mtp.infra import gogo
+from mtp.tools import gogo
 gogo(args=["--version"])
 ```
 
@@ -99,7 +110,7 @@ docs()                    # All tools
 docs('github')            # Specific namespace
 
 # Level 2: List methods
-from mtp.infra import github
+from mtp.tools import github
 dir(github)              # ['list_repos', 'create_issue', ...]
 
 # Level 3: Full details
@@ -112,7 +123,7 @@ help(github.list_repos)  # Signature, docstring, parameters
 
 ```python
 # GOOD: 1 call instead of 3
-from mtp.infra import github
+from mtp.tools import github
 
 repos = github.list_repos(owner="anthropics")
 popular = [r["name"] for r in repos if r["stargazers_count"] > 100]

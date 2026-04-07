@@ -113,7 +113,7 @@ instance = Instance()
 agent = Agent(
     model='openai:gpt-4',
     output_type=ToolOutput(Result),
-    system_prompt="Use python_exec to run code. Set result variable.",
+    system_prompt="Use python_exec to run code. The last expression is returned.",
     tools=[PydanticAdapter(instance).tool()],
 )
 
@@ -164,13 +164,13 @@ system_prompt = """
 You have access to python_exec tool for running Python code.
 
 Guidelines:
-1. Always set the final output to a variable named 'result'
+1. The last expression in your code is automatically returned
 2. Use the infra tools available in MTP (check tool documentation)
 3. Handle errors gracefully in your code
 4. Keep code concise and focused
 
 Example:
-result = {'status': 'success', 'data': [1, 2, 3]}
+{'status': 'success', 'data': [1, 2, 3]}
 """
 ```
 
@@ -393,7 +393,7 @@ mtp doc
 from mtp.runtime import Instance
 
 instance = Instance()
-output = instance.exec("result = your_code")
+output = instance.exec("your_code")
 
 if output.traceback:
     print(f"Error: {output.traceback.exc_type}")
@@ -434,13 +434,13 @@ import logging
 logging.basicConfig(level=logging.DEBUG)
 
 # 查看工具文档
-from mtp.core.docgen import help_doc
-print(help_doc())
+from mtp.core.docgen import docs
+print(docs())
 
 # 测试工具调用
 from mtp.runtime import Instance
 instance = Instance()
-output = instance.exec("result = 'test'")
+output = instance.exec("'test'")
 print(output)
 ```
 
