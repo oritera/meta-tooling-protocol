@@ -16,6 +16,9 @@ from .io import (
     TracebackFrame,
 )
 from .runtime import (
+    ExecHook,
+    ExecHookPayload,
+    ExecHookResult,
     Instance,
     ToolCallBlockedError,
     get_instance,
