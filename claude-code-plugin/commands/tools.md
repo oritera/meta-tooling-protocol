@@ -19,7 +19,7 @@ docs()
 3. To explore a specific tool's API:
 
 ```python
-from mtp.infra import <name>
+from mtp.tools import <name>
 help(<name>)
 dir(<name>)
 ```

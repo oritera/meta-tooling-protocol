@@ -49,7 +49,7 @@ from mtp.runtime import Instance, BlockingOutput
 inst = Instance()
 
 # 执行 Python 代码
-out: BlockingOutput = inst.exec(code="x = 1 + 1\nresult = x")
+out: BlockingOutput = inst.exec(code="x = 1 + 1\nx")
 print(out.result)  # 输出: 2
 print(out.stdout)  # 标准输出
 print(out.stderr)  # 标准错误
@@ -68,31 +68,31 @@ inst = Instance()
 inst.exec(code="counter = 0")
 
 # 第二次执行 - 变量仍然存在
-out = inst.exec(code="counter += 1\nresult = counter")
+out = inst.exec(code="counter += 1\ncounter")
 print(out.result)  # 1
 
 # 第三次执行
-out = inst.exec(code="counter += 1\nresult = counter")
+out = inst.exec(code="counter += 1\ncounter")
 print(out.result)  # 2
 ```
 
-### 使用 result 变量
+### 返回最后表达式
 
-MTP 约定通过 `result` 变量返回执行结果：
+MTP 使用最后表达式的值作为返回结果（IPython 语义）：
 
 ```python
 from mtp.runtime import Instance
 
 inst = Instance()
 
-# result 变量的值会被返回
+# 最后表达式的值会被返回
 out = inst.exec(code="""
 data = [1, 2, 3, 4, 5]
-result = sum(data)
+sum(data)
 """)
 print(out.result)  # 15
 
-# 如果没有 result 变量，返回 None
+# 如果最后一行是语句（非表达式），返回 None
 out = inst.exec(code="x = 10")
 print(out.result)  # None
 ```
@@ -153,7 +153,7 @@ def my_helper(x):
 inst.register_builtin("double", my_helper)
 
 # 在代码中使用
-out = inst.exec(code="result = double(21)")
+out = inst.exec(code="double(21)")
 print(out.result)  # 42
 ```
 
@@ -170,7 +170,7 @@ inst.set_notebook_path("./session.ipynb")
 # 执行的代码会保存到 notebook
 inst.exec(code="import pandas as pd")
 inst.exec(code="df = pd.DataFrame({'a': [1,2,3]})")
-inst.exec(code="result = df.describe()")
+inst.exec(code="df.describe()")
 
 # notebook 文件会自动更新
 ```
@@ -258,7 +258,7 @@ heap_set("config", {"debug": True})
 out = inst.exec(code="""
 from mtp.runtime import heap_get
 config = heap_get("config")
-result = config["debug"]
+config["debug"]
 """)
 print(out.result)  # True
 ```
@@ -387,7 +387,7 @@ if __name__ == "__main__":
 ```bash
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
-  -d '{"code": "result = 1 + 1", "timeout": 30}'
+  -d '{"code": "1 + 1", "timeout": 30}'
 ```
 
 ### MCP 服务器

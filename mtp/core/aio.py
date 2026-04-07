@@ -14,6 +14,7 @@ import contextvars
 import functools
 import inspect
 import threading
+from contextvars import copy_context
 from typing import Any, Callable, Coroutine, TypeVar
 
 T = TypeVar("T")
@@ -67,11 +68,12 @@ def run_sync(
                  Raises ``TimeoutError`` if exceeded.
     """
     try:
-        asyncio.get_running_loop()
+        current_loop = asyncio.get_running_loop()
     except RuntimeError:
         if timeout is not None:
             return asyncio.run(asyncio.wait_for(coro, timeout))
         return asyncio.run(coro)
+<<<<<<< HEAD
     future = _submit_to_loop(_get_bg_loop(), coro)
     return future.result(timeout=timeout)
 
@@ -106,6 +108,45 @@ def _submit_to_loop(
 
     loop.call_soon_threadsafe(_schedule)
     return future
+=======
+    if current_loop is _bg_loop and threading.current_thread() is _bg_thread:
+        return _run_in_new_thread(coro, timeout=timeout)
+    context = copy_context()
+    future = asyncio.run_coroutine_threadsafe(
+        _run_with_copied_context(coro, context),
+        _get_bg_loop(),
+    )
+    return future.result(timeout=timeout)
+
+
+def _run_in_new_thread(
+    coro: Coroutine[Any, Any, T],
+    *,
+    timeout: float | None = None,
+) -> T:
+    context = copy_context()
+    result: list[T] = []
+    error: list[BaseException] = []
+
+    def _runner() -> None:
+        try:
+            wrapped = _run_with_copied_context(coro, context)
+            if timeout is not None:
+                result.append(asyncio.run(asyncio.wait_for(wrapped, timeout)))
+            else:
+                result.append(asyncio.run(wrapped))
+        except BaseException as exc:  # pragma: no cover - surfaced to caller
+            error.append(exc)
+
+    thread = threading.Thread(target=_runner, daemon=True, name="mtp-aio-sync")
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError("run_sync timed out")
+    if error:
+        raise error[0]
+    return result[0]
+>>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
 
 
 def _run_on_bg_loop(
@@ -125,8 +166,24 @@ def _run_on_bg_loop(
         coro: The coroutine to execute.
         timeout: Maximum seconds to wait.  Raises ``TimeoutError`` if exceeded.
     """
+<<<<<<< HEAD
     future = _submit_to_loop(_get_bg_loop(), coro)
+=======
+    context = copy_context()
+    future = asyncio.run_coroutine_threadsafe(
+        _run_with_copied_context(coro, context),
+        _get_bg_loop(),
+    )
+>>>>>>> 2c3480c (docs: update README + claude-code plugin docs)
     return future.result(timeout=timeout)
+
+
+async def _run_with_copied_context(
+    coro: Coroutine[Any, Any, T],
+    context,
+) -> T:
+    task = asyncio.create_task(coro, context=context)
+    return await task
 
 
 # ── sync->async: asyncio.to_thread ────────────────────────────────────

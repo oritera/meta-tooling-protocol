@@ -363,7 +363,7 @@ mtp api --host 0.0.0.0 --port 8080 --path /mtp/v1
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
   -d '{
-    "code": "result = 1 + 1",
+    "code": "1 + 1",
     "timeout": 30
   }'
 ```
@@ -498,7 +498,7 @@ infras:
 cmd infra 会注册为命名空间（namespace），并自动创建同名 toolset：
 
 ```python
-from mtp.infra import scanner
+from mtp.tools import scanner
 
 # 单工具同名时可直接调用
 scanner(args=["--version"])
@@ -576,5 +576,5 @@ mtp api --host 0.0.0.0 --port 8000
 # 在另一个终端测试
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
-  -d '{"code": "from mtp.runtime import heap_keys; result = heap_keys()"}'
+  -d '{"code": "from mtp.runtime import heap_keys\nheap_keys()"}'
 ```

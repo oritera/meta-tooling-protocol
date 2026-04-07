@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import inspect
+from functools import wraps
 from pathlib import Path
 from typing import TypeAlias
 
-from mtp.infra.registry import DocModel, iter_infra_namespaces
+from mtp.infra.registry import DocModel, ToolModel, iter_infra_namespaces
 from mtp.core.docgen import iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
 from mtp.core.session_manager import SessionManager
 from mtp.infra import get_registry
 from mtp.infra.models import InfraManager, McpInfra, load_infra
 from mtp.infra.registry import Registry
-from mtp.runtime import BlockingInput, BlockingOutput, Instance
-from mtp.core.utils import exec_blocking_with_instance, resolve_instance
+from mtp.runtime import BlockingInput, BlockingOutput, Instance, reset_instance, set_instance
+from mtp.runtime.runtime import ToolCallSpec, run_async_tool_call
+from mtp.core.utils import exec_blocking_with_instance
 from mtp.core.loader import load_all
 from .help import tool_descriptions
 
@@ -38,7 +40,7 @@ class MCPAdapter:
         infra_path: Path | None = None,
         registry: Registry | None = None,
     ) -> None:
-        self._instance = resolve_instance(instance, use_context=True)
+        self._instance = instance or Instance()
         self._name = name
         self._aggregate = aggregate
         self._namespace = namespace
@@ -122,10 +124,8 @@ class MCPAdapter:
         registered: set[str] = set()
 
         async def python_exec(code: str, notebook_path: str | None = None) -> BlockingOutput:
-            active = resolve_instance(self._instance, use_context=True)
-            self._instance = active
             request = BlockingInput(code=code, notebook_path=notebook_path)
-            return await exec_blocking_with_instance(request, active, set_notebook=True)
+            return await exec_blocking_with_instance(request, self._instance, set_notebook=True)
 
         tool(name="python_exec", description=descriptions["python_exec"])(python_exec)
         registered.add("python_exec")
@@ -137,6 +137,53 @@ class MCPAdapter:
         if toolset:
             return f"{namespace}.{toolset}.{name}"
         return f"{namespace}.{name}"
+
+    def _bind_instance_context(self, func):
+        if inspect.iscoroutinefunction(func):
+            @wraps(func)
+            async def _async(*args: object, **kwargs: object) -> object:
+                token = set_instance(self._instance)
+                try:
+                    return await func(*args, **kwargs)
+                finally:
+                    reset_instance(token)
+
+            return _async
+
+        @wraps(func)
+        def _sync(*args: object, **kwargs: object) -> object:
+            token = set_instance(self._instance)
+            try:
+                return func(*args, **kwargs)
+            finally:
+                reset_instance(token)
+
+        return _sync
+
+    def _registry_tool_model(
+        self,
+        namespace: str,
+        toolset: str | None,
+        name: str,
+    ) -> ToolModel:
+        namespace_model = self._registry.get_namespace(namespace)
+        if namespace_model is None:
+            raise RuntimeError(f"Namespace '{namespace}' not found in registry")
+        if toolset is None:
+            tool_model = namespace_model.tools.get(name)
+        else:
+            toolset_model = namespace_model.toolsets.get(toolset)
+            tool_model = toolset_model.tools.get(name) if toolset_model is not None else None
+        if tool_model is None:
+            qualified_name = self._qualified_tool_name(namespace, toolset, name)
+            raise RuntimeError(f"Tool '{qualified_name}' not found in registry")
+        return tool_model
+
+    def _namespace_infra_type(self, namespace: str) -> str:
+        namespace_model = self._registry.get_namespace(namespace)
+        if namespace_model is None or namespace_model.infra_type is None:
+            return ""
+        return namespace_model.infra_type
 
     def _register_aggregate_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
@@ -161,8 +208,13 @@ class MCPAdapter:
                         ) from exc
                     toolset_instances[entry.toolset_obj] = instance
                 func = entry.func.__get__(instance, entry.toolset_obj)
+            tool_model = self._registry_tool_model(entry.namespace, entry.toolset, entry.name)
+            wrapped = tool_model.wrap_callable(
+                func,
+                infra_type=self._namespace_infra_type(entry.namespace),
+            )
             description = entry.docmodel.description
-            tool(name=tool_name, description=description)(func)
+            tool(name=tool_name, description=description)(self._bind_instance_context(wrapped))
             registered.add(tool_name)
         self._register_mcp_tools(server, registered)
 
@@ -209,25 +261,39 @@ class MCPAdapter:
                     ctx: FastMCPContext | None = None,
                     **kwargs: object,
                 ) -> object:
-                    if ctx is not None:
-                        session_context = self._session_manager.get_or_create(ctx.session_id)
-                        await session_context.bind_server_session(ctx.session)
-                        return await session_context.call_mcp_tool(
-                            _entry.name,
-                            _entry,
-                            _tool,
-                            kwargs,
-                        )
-                    return await call_tool(_entry, _tool, kwargs)
+                    async def _invoke(**inner_kwargs: object) -> object:
+                        if ctx is not None:
+                            session_context = self._session_manager.get_or_create(ctx.session_id)
+                            await session_context.bind_server_session(ctx.session)
+                            return await session_context.call_mcp_tool(
+                                _entry.name,
+                                _entry,
+                                _tool,
+                                inner_kwargs,
+                            )
+                        return await call_tool(_entry, _tool, inner_kwargs)
+
+                    return await run_async_tool_call(
+                        ToolCallSpec.from_parts(
+                            namespace=_entry.name,
+                            tool_name=_tool,
+                            infra_type="mcp",
+                        ),
+                        _invoke,
+                        (),
+                        kwargs,
+                        is_async=True,
+                    )
 
                 desc = tool_info.description or f"MCP proxy: {entry.name}.{tool_info.name}"
                 sig, annotations = self._proxy_signature(tool_info.input_schema)
-                run.__signature__ = sig
-                run.__annotations__ = annotations
+                wrapped_run = self._bind_instance_context(run)
+                wrapped_run.__signature__ = sig
+                wrapped_run.__annotations__ = annotations
                 docmodel = DocModel(description=desc, signature=f"def {tool_info.name}{sig}")
-                run.__docmodel__ = docmodel
+                wrapped_run.__docmodel__ = docmodel
 
-                tool(name=tool_name, description=desc)(run)
+                tool(name=tool_name, description=desc)(wrapped_run)
                 registered.add(tool_name)
 
     @staticmethod

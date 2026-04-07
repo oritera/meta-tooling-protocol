@@ -7,20 +7,21 @@ import os
 import re
 import types
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Literal, get_args, get_origin, get_type_hints
+from typing import Callable, Literal, get_args, get_origin, get_type_hints
 from urllib.parse import urljoin, urlparse
 
 import httpx
 import typer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mtp.core.aio import run_sync
 from mtp.core.loader import load_all
 from mtp.core.mcp_client import ToolInfo, call_tool_sync, list_tools_sync, with_session_sync
 from mtp.core.openapi_doc import (
+    OpenApiObject,
+    OpenApiOperationDoc,
     _iter_openapi_operations,
     _load_openapi_spec,
     _openapi_tag_descriptions,
@@ -30,6 +31,8 @@ from mtp.core.session_manager import SessionContext
 from mtp.infra import reset_context_registry, set_context_registry
 from mtp.infra.models import InfraManager, McpInfra, OpenApiInfra, load_infra
 from mtp.infra.registry import NamespaceModel, Registry, ToolModel, ToolsetModel
+from mtp.runtime.runtime import ToolCallSpec, run_async_tool_call, run_sync_tool_call
+from ...types import JsonArray, JsonObject, JsonValue, ToolArguments, ToolResult
 
 from ..shared import console, fail, resolve_infra_path
 
@@ -47,15 +50,16 @@ class _CallArgumentParser(argparse.ArgumentParser):
         raise CallUsageError(message)
 
 
-@dataclass(frozen=True)
-class ParamDef:
+class ParamDef(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     cli_name: str
     field_name: str
     argument_name: str
-    parser: Callable[[str], Any]
+    parser: Callable[[str], object]
     description: str = ""
     required: bool = False
-    choices: tuple[Any, ...] | None = None
+    choices: tuple[object, ...] | None = None
     boolean: bool = False
     metavar: str | None = None
     expects_json: bool = False
@@ -67,19 +71,21 @@ class ParamDef:
         return self.cli_name.replace("-", "_")
 
 
-@dataclass(frozen=True)
-class ChildDef:
+class ChildDef(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     name: str
     kind: str
     description: str = ""
     callable: bool = False
 
 
-@dataclass(frozen=True)
-class TargetDef:
+class TargetDef(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     kind: Literal["local", "mcp", "openapi"]
     cli_path: tuple[str, ...]
-    invoker: Callable[["CallState", "TargetDef", dict[str, Any], dict[str, str], str | None], Any]
+    invoker: Callable[..., object]
     description: str = ""
     params: tuple[ParamDef, ...] = ()
     local_tool: ToolModel | None = None
@@ -87,11 +93,12 @@ class TargetDef:
     mcp_entry: McpInfra | None = None
     mcp_tool_name: str | None = None
     openapi_entry: OpenApiInfra | None = None
-    openapi_operation: dict[str, Any] | None = None
+    openapi_operation: OpenApiOperationDoc | None = None
 
 
-@dataclass(frozen=True)
-class NodeDef:
+class NodeDef(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     kind: Literal["root", "namespace", "toolset"]
     path: tuple[str, ...]
     description: str = ""
@@ -99,39 +106,43 @@ class NodeDef:
     callable_target: TargetDef | None = None
 
 
-@dataclass(frozen=True)
-class ResolveResult:
+class ResolveResult(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     node: NodeDef | None = None
     target: TargetDef | None = None
 
 
-@dataclass
-class CallState:
+class CallState(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     infra_path: Path
     infra: InfraManager
     registry: Registry
-    mcp_tools: dict[str, list[ToolInfo]] = field(default_factory=dict)
-    openapi_specs: dict[str, dict[str, Any]] = field(default_factory=dict)
-    openapi_operations: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    openapi_tag_descriptions: dict[str, dict[str, str]] = field(default_factory=dict)
+    mcp_tools: dict[str, list[ToolInfo]] = Field(default_factory=dict)
+    openapi_specs: dict[str, OpenApiObject] = Field(default_factory=dict)
+    openapi_operations: dict[str, list[OpenApiOperationDoc]] = Field(default_factory=dict)
+    openapi_tag_descriptions: dict[str, dict[str, str]] = Field(default_factory=dict)
     session_context: SessionContext | None = None
 
 
-@dataclass(frozen=True)
-class CallRequest:
+class CallRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     path_parts: tuple[str, ...] = ()
     json_payload: str | None = None
     cli_args: tuple[str, ...] = ()
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
     base_url: str | None = None
     session_id: str | None = None
 
 
-@dataclass(frozen=True)
-class ResolvedCall:
+class ResolvedCall(BaseModel):
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
     target: TargetDef
-    arguments: dict[str, Any]
-    headers: dict[str, str] = field(default_factory=dict)
+    arguments: ToolArguments
+    headers: dict[str, str] = Field(default_factory=dict)
     base_url: str | None = None
 
 
@@ -156,7 +167,7 @@ class ToolCallRequest(BaseModel):
 
 
 class ToolCallResponse(BaseModel):
-    result: Any = None
+    result: ToolResult | None = None
 
 
 class SessionCloseRequest(BaseModel):
@@ -235,28 +246,28 @@ def _parse_bool(value: str) -> bool:
     raise argparse.ArgumentTypeError("expected true/false")
 
 
-def _parse_json_value(value: str) -> Any:
+def _parse_json_value(value: str) -> JsonValue:
     try:
         return json.loads(value)
     except json.JSONDecodeError as exc:
         raise argparse.ArgumentTypeError(f"invalid JSON: {exc.msg}") from exc
 
 
-def _parse_json_array(value: str) -> list[Any]:
+def _parse_json_array(value: str) -> JsonArray:
     parsed = _parse_json_value(value)
     if not isinstance(parsed, list):
         raise argparse.ArgumentTypeError("expected a JSON array")
     return parsed
 
 
-def _parse_json_object_value(value: str) -> dict[str, Any]:
+def _parse_json_object_value(value: str) -> JsonObject:
     parsed = _parse_json_value(value)
     if not isinstance(parsed, dict):
         raise argparse.ArgumentTypeError("expected a JSON object")
     return parsed
 
 
-def _parse_json_arguments(raw: str | None) -> dict[str, Any]:
+def _parse_json_arguments(raw: str | None) -> JsonObject:
     if raw is None:
         return {}
     try:
@@ -290,7 +301,9 @@ def _parse_headers(items: list[str] | None) -> dict[str, str]:
     return headers
 
 
-def _parser_from_schema(schema: dict[str, Any]) -> tuple[Callable[[str], Any], tuple[Any, ...] | None, bool, str | None, bool]:
+def _parser_from_schema(
+    schema: OpenApiObject,
+) -> tuple[Callable[[str], object], tuple[object, ...] | None, bool, str | None, bool]:
     schema_type = schema.get("type")
     choices = tuple(schema.get("enum") or []) or None
     if schema_type == "boolean":
@@ -306,7 +319,9 @@ def _parser_from_schema(schema: dict[str, Any]) -> tuple[Callable[[str], Any], t
     return str, choices, False, None, False
 
 
-def _literal_parser(choices: tuple[Any, ...]) -> tuple[Callable[[str], Any], tuple[Any, ...] | None, bool, str | None, bool]:
+def _literal_parser(
+    choices: tuple[object, ...],
+) -> tuple[Callable[[str], object], tuple[object, ...] | None, bool, str | None, bool]:
     if not choices:
         return str, None, False, None, False
     first = choices[0]
@@ -318,7 +333,9 @@ def _literal_parser(choices: tuple[Any, ...]) -> tuple[Callable[[str], Any], tup
     return str, choices, False, None, False
 
 
-def _enum_parser(enum_cls: type[Enum]) -> tuple[Callable[[str], Any], tuple[Any, ...] | None, bool, str | None, bool]:
+def _enum_parser(
+    enum_cls: type[Enum],
+) -> tuple[Callable[[str], object], tuple[object, ...] | None, bool, str | None, bool]:
     values = tuple(item.value for item in enum_cls)
 
     def parse(value: str) -> Enum:
@@ -331,7 +348,9 @@ def _enum_parser(enum_cls: type[Enum]) -> tuple[Callable[[str], Any], tuple[Any,
     return parse, None, boolean, "BOOL" if boolean else None, False
 
 
-def _container_parser(origin: Any) -> tuple[Callable[[str], Any], tuple[Any, ...] | None, bool, str | None, bool]:
+def _container_parser(
+    origin: object,
+) -> tuple[Callable[[str], object], tuple[object, ...] | None, bool, str | None, bool]:
     if origin is dict:
         return _parse_json_object_value, None, False, "JSON", True
     if origin is list:
@@ -343,7 +362,9 @@ def _container_parser(origin: Any) -> tuple[Callable[[str], Any], tuple[Any, ...
     return str, None, False, None, False
 
 
-def _model_parser(model_cls: type[BaseModel]) -> tuple[Callable[[str], Any], tuple[Any, ...] | None, bool, str | None, bool]:
+def _model_parser(
+    model_cls: type[BaseModel],
+) -> tuple[Callable[[str], object], tuple[object, ...] | None, bool, str | None, bool]:
     def parse(value: str) -> BaseModel:
         payload = _parse_json_value(value)
         return model_cls.model_validate(payload)
@@ -352,17 +373,14 @@ def _model_parser(model_cls: type[BaseModel]) -> tuple[Callable[[str], Any], tup
 
 
 def _annotation_parser(
-    annotation: Any,
-    default: Any,
-) -> tuple[Callable[[str], Any], tuple[Any, ...] | None, bool, str | None, bool]:
+    annotation: object,
+    default: object,
+) -> tuple[Callable[[str], object], tuple[object, ...] | None, bool, str | None, bool]:
     if annotation is inspect.Signature.empty:
         if default is not inspect.Signature.empty and default is not None:
             annotation = type(default)
         else:
             return str, None, False, None, False
-
-    if annotation is Any:
-        return str, None, False, None, False
 
     origin = get_origin(annotation)
     if origin in {types.UnionType, getattr(types, "UnionType", None)} or str(origin) == "typing.Union":
@@ -495,7 +513,12 @@ def _mcp_target(namespace: str, tool: ToolInfo, entry: McpInfra) -> TargetDef:
     )
 
 
-def _openapi_target(namespace: str, toolset: str, operation: dict[str, Any], entry: OpenApiInfra) -> TargetDef:
+def _openapi_target(
+    namespace: str,
+    toolset: str,
+    operation: OpenApiOperationDoc,
+    entry: OpenApiInfra,
+) -> TargetDef:
     params: list[ParamDef] = []
     used_cli: set[str] = set()
     used_fields: set[str] = set()
@@ -713,13 +736,15 @@ def _resolve_direct_mcp_target(path_parts: list[str], tools: list[ToolInfo], ent
     return ResolveResult(target=_mcp_target("mcp", tool, entry))
 
 
-def _direct_openapi_labels(operations: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _direct_openapi_labels(
+    operations: list[OpenApiOperationDoc],
+) -> dict[str, OpenApiOperationDoc]:
     name_counts: dict[str, int] = {}
     for operation in operations:
         name = operation["name"]
         name_counts[name] = name_counts.get(name, 0) + 1
 
-    labels: dict[str, dict[str, Any]] = {}
+    labels: dict[str, OpenApiOperationDoc] = {}
     for operation in operations:
         name = operation["name"]
         tag = (operation.get("tags") or ["default"])[0]
@@ -728,16 +753,20 @@ def _direct_openapi_labels(operations: list[dict[str, Any]]) -> dict[str, dict[s
     return labels
 
 
-def _direct_openapi_target(label: str, operation: dict[str, Any], entry: OpenApiInfra) -> TargetDef:
+def _direct_openapi_target(
+    label: str,
+    operation: OpenApiOperationDoc,
+    entry: OpenApiInfra,
+) -> TargetDef:
     tag = (operation.get("tags") or ["default"])[0]
     target = _openapi_target(entry.name, tag, operation, entry)
     cli_path = tuple(part for part in label.split(".") if part) or (operation["name"],)
-    return replace(target, cli_path=cli_path)
+    return target.model_copy(update={"cli_path": cli_path})
 
 
 def _resolve_direct_openapi_target(
     path_parts: list[str],
-    operations: list[dict[str, Any]],
+    operations: list[OpenApiOperationDoc],
     entry: OpenApiInfra,
     *,
     description: str,
@@ -781,7 +810,10 @@ def _resolve_direct_openapi_target(
     return ResolveResult(target=_direct_openapi_target(label, operation, entry))
 
 
-def _openapi_state(state: CallState, namespace: str) -> tuple[OpenApiInfra, dict[str, Any], list[dict[str, Any]], dict[str, str]]:
+def _openapi_state(
+    state: CallState,
+    namespace: str,
+) -> tuple[OpenApiInfra, OpenApiObject, list[OpenApiOperationDoc], dict[str, str]]:
     infra_type, entry = _namespace_infra_entry(state, namespace)
     if infra_type not in {"openapi", "grpc"} or not isinstance(entry, OpenApiInfra):
         raise CallError(f"Unknown OpenAPI namespace: {namespace}")
@@ -881,8 +913,8 @@ def _resolve_mcp_namespace(state: CallState, namespace: str, entry: McpInfra, re
 
 def _resolve_openapi_namespace(state: CallState, namespace: str, remaining: list[str]) -> ResolveResult:
     entry, _spec, operations, tag_descriptions = _openapi_state(state, namespace)
-    by_tag: dict[str, list[dict[str, Any]]] = {}
-    by_name: dict[str, list[dict[str, Any]]] = {}
+    by_tag: dict[str, list[OpenApiOperationDoc]] = {}
+    by_name: dict[str, list[OpenApiOperationDoc]] = {}
     for operation in operations:
         by_name.setdefault(operation["name"], []).append(operation)
         for tag in operation.get("tags") or ["default"]:
@@ -1048,7 +1080,7 @@ def _build_target_help_parser(target: TargetDef) -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     for param in target.params:
-        kwargs: dict[str, Any] = {
+        kwargs: dict[str, object] = {
             "dest": param.dest,
             "default": argparse.SUPPRESS,
             "help": param.description,
@@ -1068,7 +1100,11 @@ def _build_target_help_parser(target: TargetDef) -> argparse.ArgumentParser:
     return parser
 
 
-def _merge_arguments(target: TargetDef, base_args: dict[str, Any], cli_args: argparse.Namespace) -> dict[str, Any]:
+def _merge_arguments(
+    target: TargetDef,
+    base_args: ToolArguments,
+    cli_args: argparse.Namespace,
+) -> ToolArguments:
     merged = dict(base_args)
     original_name_counts: dict[str, int] = {}
     for param in target.params:
@@ -1083,14 +1119,14 @@ def _merge_arguments(target: TargetDef, base_args: dict[str, Any], cli_args: arg
     return merged
 
 
-def _validate_required_arguments(target: TargetDef, arguments: dict[str, Any]) -> None:
+def _validate_required_arguments(target: TargetDef, arguments: ToolArguments) -> None:
     missing = [param.field_name for param in target.params if param.required and param.field_name not in arguments]
     if missing:
         joined = ", ".join(missing)
         raise CallError(f"Missing required arguments for '{'.'.join(target.cli_path)}': {joined}")
 
 
-def _bind_local_callable(target: TargetDef) -> Callable[..., Any]:
+def _bind_local_callable(target: TargetDef) -> Callable[..., object]:
     if target.local_tool is None:
         raise CallError("Local target is missing a tool binding")
     if target.local_toolset is None or target.local_toolset.obj is None:
@@ -1099,12 +1135,17 @@ def _bind_local_callable(target: TargetDef) -> Callable[..., Any]:
     return target.local_tool.func.__get__(instance, target.local_toolset.obj)
 
 
-def _invoke_local(target: TargetDef, arguments: dict[str, Any]) -> Any:
+def _invoke_local(
+    target: TargetDef,
+    arguments: ToolArguments,
+    *,
+    infra_type: str,
+) -> object:
     if target.local_tool is None:
         raise CallError("Local target is missing tool metadata")
     func = _bind_local_callable(target)
-    positional_args: list[Any] = []
-    keyword_args: dict[str, Any] = {}
+    positional_args: list[object] = []
+    keyword_args: ToolArguments = {}
     for param in target.params:
         if param.field_name not in arguments:
             continue
@@ -1123,22 +1164,33 @@ def _invoke_local(target: TargetDef, arguments: dict[str, Any]) -> Any:
             keyword_args.update(value)
             continue
         keyword_args[param.argument_name] = value
+    wrapped = target.local_tool.wrap_callable(func, infra_type=infra_type)
     if target.local_tool.is_async:
-        return run_sync(func(*positional_args, **keyword_args))
-    return func(*positional_args, **keyword_args)
+        return run_sync(wrapped(*positional_args, **keyword_args))
+    return wrapped(*positional_args, **keyword_args)
 
 
 def _invoke_local_target(
-    _state: CallState,
+    state: CallState,
     target: TargetDef,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
     _headers: dict[str, str],
     _base_url: str | None,
-) -> Any:
-    return _invoke_local(target, arguments)
+) -> object:
+    if target.local_tool is None:
+        raise CallError("Local target is missing tool metadata")
+    return _invoke_local(
+        target,
+        arguments,
+        infra_type=_namespace_kind(state, target.local_tool.namespace),
+    )
 
 
-def _resolve_openapi_base_url(entry: OpenApiInfra, spec: dict[str, Any], override: str | None) -> str:
+def _resolve_openapi_base_url(
+    entry: OpenApiInfra,
+    spec: OpenApiObject,
+    override: str | None,
+) -> str:
     if override:
         return override.rstrip("/")
     servers = spec.get("servers") or []
@@ -1157,22 +1209,22 @@ def _resolve_openapi_base_url(entry: OpenApiInfra, spec: dict[str, Any], overrid
 def _invoke_openapi(
     state: CallState,
     target: TargetDef,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
     *,
     base_url: str | None,
     headers: dict[str, str],
-) -> Any:
+) -> object:
     if target.openapi_entry is None or target.openapi_operation is None:
         raise CallError("OpenAPI target is missing spec metadata")
     entry, spec, _operations, _tag_descriptions = _openapi_state(state, target.openapi_entry.name)
     operation = target.openapi_operation
     request_url = _resolve_openapi_base_url(entry, spec, base_url) + operation["path"]
-    path_params: dict[str, Any] = {}
-    query_params: dict[str, Any] = {}
+    path_params: ToolArguments = {}
+    query_params: ToolArguments = {}
     request_headers = dict(headers)
-    body: Any = None
+    body: object | None = None
     known_fields: set[str] = set()
-    body_fields: dict[str, Any] = {}
+    body_fields: ToolArguments = {}
 
     for param in target.params:
         if param.field_name not in arguments:
@@ -1238,20 +1290,42 @@ def _invoke_openapi(
 def _invoke_openapi_target(
     state: CallState,
     target: TargetDef,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
     headers: dict[str, str],
     base_url: str | None,
-) -> Any:
-    return _invoke_openapi(
-        state,
-        target,
+) -> object:
+    if target.openapi_entry is None or target.openapi_operation is None:
+        raise CallError("OpenAPI target is missing spec metadata")
+    spec = ToolCallSpec.from_parts(
+        namespace=target.openapi_entry.name,
+        toolset=target.cli_path[1] if len(target.cli_path) > 2 else "",
+        tool_name=target.openapi_operation["name"],
+        infra_type=_sdk_kind(target.openapi_entry),
+    )
+
+    def _invoke(**kwargs: object) -> object:
+        return _invoke_openapi(
+            state,
+            target,
+            kwargs,
+            base_url=base_url,
+            headers=headers,
+        )
+
+    return run_sync_tool_call(
+        spec,
+        _invoke,
+        (),
         arguments,
-        base_url=base_url,
-        headers=headers,
+        is_async=False,
     )
 
 
-def _invoke_mcp(target: TargetDef, arguments: dict[str, Any], headers: dict[str, str]) -> Any:
+def _invoke_mcp(
+    target: TargetDef,
+    arguments: ToolArguments,
+    headers: dict[str, str],
+) -> object:
     if target.mcp_entry is None or not target.mcp_tool_name:
         raise CallError("MCP target is missing tool metadata")
     entry = target.mcp_entry
@@ -1268,26 +1342,41 @@ def _invoke_mcp(target: TargetDef, arguments: dict[str, Any], headers: dict[str,
 def _invoke_mcp_target(
     state: CallState,
     target: TargetDef,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
     headers: dict[str, str],
     _base_url: str | None,
-) -> Any:
-    if state.session_context is not None:
-        if target.mcp_entry is None or not target.mcp_tool_name:
-            raise CallError("MCP target is missing tool metadata")
-        entry = _effective_mcp_entry(target.mcp_entry, headers)
-        try:
-            return run_sync(
-                state.session_context.call_mcp_tool(
-                    entry.name,
-                    entry,
-                    target.mcp_tool_name,
-                    arguments,
+) -> object:
+    if target.mcp_entry is None or not target.mcp_tool_name:
+        raise CallError("MCP target is missing tool metadata")
+    spec = ToolCallSpec.from_parts(
+        namespace=target.mcp_entry.name,
+        tool_name=target.mcp_tool_name,
+        infra_type="mcp",
+    )
+
+    def _invoke(**kwargs: object) -> object:
+        if state.session_context is not None:
+            entry = _effective_mcp_entry(target.mcp_entry, headers)
+            try:
+                return run_sync(
+                    state.session_context.call_mcp_tool(
+                        entry.name,
+                        entry,
+                        target.mcp_tool_name,
+                        kwargs,
+                    )
                 )
-            )
-        except Exception as exc:
-            raise CallError(f"MCP call failed: {exc}") from exc
-    return _invoke_mcp(target, arguments, headers)
+            except Exception as exc:
+                raise CallError(f"MCP call failed: {exc}") from exc
+        return _invoke_mcp(target, kwargs, headers)
+
+    return run_sync_tool_call(
+        spec,
+        _invoke,
+        (),
+        arguments,
+        is_async=False,
+    )
 
 
 def _effective_mcp_entry(entry: McpInfra, headers: dict[str, str]) -> McpInfra:
@@ -1308,7 +1397,7 @@ def _mcp_entry_for_path(state: CallState, path_parts: list[str]) -> tuple[str, M
     return namespace, entry
 
 
-def _to_jsonable(value: Any) -> Any:
+def _to_jsonable(value: object) -> JsonValue:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     if isinstance(value, Path):
@@ -1349,7 +1438,7 @@ def _render_node(node: NodeDef) -> str:
     return "\n".join(lines)
 
 
-def _print_json(value: Any) -> None:
+def _print_json(value: object) -> None:
     console.print(json.dumps(_to_jsonable(value), ensure_ascii=False, indent=2), markup=False)
 
 
@@ -1451,7 +1540,7 @@ class CallExecutor:
     def __init__(self, state: CallState) -> None:
         self._state = state
 
-    def execute(self, call: ResolvedCall) -> Any:
+    def execute(self, call: ResolvedCall) -> object:
         return call.target.invoker(
             self._state,
             call.target,
@@ -1502,7 +1591,7 @@ def _render_registry_request(
     return with_session_sync(effective_entry, _run_render)
 
 
-def _execute_registry_request(state: CallState, request: CallRequest) -> Any:
+def _execute_registry_request(state: CallState, request: CallRequest) -> object:
     mcp_match = _registry_mcp_entry(state, request)
     if mcp_match is None:
         resolved_call = CallPlanner(state).plan(request)
@@ -1511,7 +1600,7 @@ def _execute_registry_request(state: CallState, request: CallRequest) -> Any:
     namespace, entry, normalized_path = mcp_match
     effective_entry = _effective_mcp_entry(entry, request.headers)
     planner = CallPlanner(state)
-    normalized_request = replace(request, path_parts=tuple(normalized_path))
+    normalized_request = request.model_copy(update={"path_parts": tuple(normalized_path)})
 
     if state.session_context is not None:
         try:
@@ -1523,10 +1612,27 @@ def _execute_registry_request(state: CallState, request: CallRequest) -> Any:
         resolved_call = planner.plan(normalized_request)
         return CallExecutor(state).execute(resolved_call)
 
-    async def _run_call(client) -> Any:
+    async def _run_call(client) -> object:
         state.mcp_tools[namespace] = await client.list_tools()
         resolved_call = planner.plan(normalized_request)
-        return await client.call_tool(resolved_call.target.mcp_tool_name, resolved_call.arguments)
+        tool_name = resolved_call.target.mcp_tool_name
+        if tool_name is None:
+            raise CallError("MCP target is missing tool metadata")
+
+        async def _invoke(**kwargs: object) -> object:
+            return await client.call_tool(tool_name, kwargs)
+
+        return await run_async_tool_call(
+            ToolCallSpec.from_parts(
+                namespace=effective_entry.name,
+                tool_name=tool_name,
+                infra_type="mcp",
+            ),
+            _invoke,
+            (),
+            resolved_call.arguments,
+            is_async=True,
+        )
 
     return with_session_sync(effective_entry, _run_call)
 
@@ -1535,7 +1641,7 @@ def _remote_api_endpoint(api_url: str, route: str) -> str:
     return f"{_api_base_url(api_url)}{route}"
 
 
-def _remote_api_post(api_url: str, route: str, payload: BaseModel) -> dict[str, Any]:
+def _remote_api_post(api_url: str, route: str, payload: BaseModel) -> JsonObject:
     endpoint = _remote_api_endpoint(api_url, route)
     try:
         response = httpx.post(endpoint, json=payload.model_dump(), timeout=60)
@@ -1575,7 +1681,7 @@ def _remote_api_render(
     return content
 
 
-def _remote_api_invoke(api_url: str, request: CallRequest) -> Any:
+def _remote_api_invoke(api_url: str, request: CallRequest) -> object:
     if request.session_id is None:
         raise CallError("--session is required with --api-url")
     data = _remote_api_post(

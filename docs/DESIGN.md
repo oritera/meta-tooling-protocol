@@ -31,8 +31,8 @@ MTP 维护一个持久化的 Python 运行时，变量在多次调用之间保�
 ```python
 # MTP 方式：数据留在内存中
 exec("data = read_csv('1GB_data.csv')")    # 数据存储在 Python runtime
-exec("result = analyze(data)")              # 直接使用内存中的 data
-exec("report = generate_report(result)")    # 继续使用内存中的变量
+exec("analyze(data)")              # 直接使用内存中的 data
+exec("generate_report(data)")               # 继续使用内存中的变量
 ```
 
 **效果**：
@@ -53,10 +53,10 @@ MTP 采用**渐进发现（Progressive Discovery）**机制：
 ```python
 """
 Available tools in MTP:
-- mtp.infra.github (MCP) - GitHub API integration
-- mtp.infra.playwright (MCP) - Browser automation
-- mtp.infra.cyberhub (OpenAPI) - Security platform API
-- mtp.infra.gogo (Command) - Port scanner
+- mtp.tools.github (MCP) - GitHub API integration
+- mtp.tools.playwright (MCP) - Browser automation
+- mtp.tools.cyberhub (OpenAPI) - Security platform API
+- mtp.tools.gogo (Command) - Port scanner
 
 Use help() and dir() to explore tools.
 """
@@ -68,7 +68,7 @@ AI 通过 Python 内置机制按需获取详细文档：
 
 ```python
 # 探索工具功能
-from mtp.infra import github
+from mtp.tools import github
 print(dir(github))  # 列出所有可用方法
 
 # 获取详细文档
@@ -101,7 +101,7 @@ help(github.list_repos)  # 查看参数、返回值、使用示例
 │           Core Layer (mtp/core/)                     │
 │  ┌─────────────┐  ┌──────────┐  ┌──────────────┐   │
 │  │ decorators   │  │ docgen   │  │ openapi_doc  │   │
-│  │ @tool @ns    │  │ doc()    │  │ spec parser  │   │
+│  │ @tool @ns    │  │ docs()   │  │ spec parser  │   │
 │  └──────┬───────┘  └────┬─────┘  └──────┬───────┘   │
 │         └───────────────┼───────────────┘            │
 │                         ↓                            │
@@ -224,7 +224,7 @@ class BlockingInput(BaseModel):
 class BlockingOutput(BaseModel):
     stdout: str = ""                    # 捕获的标准输出
     stderr: str = ""                    # 捕获的标准错误
-    result: Optional[Any]               # result 变量的值
+    result: Optional[Any]               # 最后表达式的值
     traceback: Optional[Traceback]      # 错误追踪信息
 ```
 

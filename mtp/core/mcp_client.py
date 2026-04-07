@@ -10,11 +10,12 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from typing import Any, TypeAlias
+from typing import Protocol
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from mtp.infra.models import McpInfra
+from ..types import JsonObject, ToolArguments
 
 __all__ = [
     "ManagedMcpSession",
@@ -27,7 +28,10 @@ __all__ = [
     "ToolCallResult",
 ]
 
-JsonObject: TypeAlias = dict[str, object]
+class McpSessionPort(Protocol):
+    async def initialize(self) -> object: ...
+    async def list_tools(self) -> object: ...
+    async def call_tool(self, tool_name: str, arguments: ToolArguments) -> object: ...
 
 
 class MCPClientError(RuntimeError):
@@ -39,7 +43,7 @@ class ToolInfo(BaseModel):
 
     name: str | None = None
     description: str | None = None
-    input_schema: dict[str, Any] | None = Field(
+    input_schema: JsonObject | None = Field(
         default=None,
         validation_alias=AliasChoices("inputSchema", "input_schema"),
         serialization_alias="inputSchema",
@@ -55,12 +59,12 @@ class ToolList(BaseModel):
 class ToolCallResult(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True, from_attributes=True)
 
-    content: list[dict[str, Any]] = Field(default_factory=list)
+    content: list[JsonObject] = Field(default_factory=list)
     is_error: bool | None = Field(default=None, validation_alias=AliasChoices("isError", "is_error"))
 
 
 class LiveMCPClient:
-    def __init__(self, session: Any) -> None:
+    def __init__(self, session: McpSessionPort) -> None:
         self._session = session
 
     async def list_tools(self) -> list[ToolInfo]:
@@ -73,7 +77,7 @@ class LiveMCPClient:
     async def call_tool(
         self,
         tool_name: str,
-        arguments: dict[str, Any],
+        arguments: ToolArguments,
     ) -> ToolCallResult:
         result = await self._session.call_tool(tool_name, arguments)
         return _call_result(result)
@@ -83,7 +87,7 @@ class ManagedMcpSession:
     def __init__(self, entry: McpInfra) -> None:
         self._entry = entry
         self._stack: AsyncExitStack | None = None
-        self._session: Any | None = None
+        self._session: McpSessionPort | None = None
         self._connect_lock = asyncio.Lock()
         self._request_lock = asyncio.Lock()
         self._closed = False
@@ -222,14 +226,14 @@ def entry_cache_key(entry: McpInfra) -> str:
     return json.dumps(entry.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
 
 
-def _extract_tools(result: Any) -> list[ToolInfo]:
+def _extract_tools(result: object) -> list[ToolInfo]:
     try:
         return ToolList.model_validate(result).tools
     except ValidationError:
         return ToolList.model_validate({"tools": result}).tools
 
 
-def _dump_content_item(item: Any) -> dict[str, Any]:
+def _dump_content_item(item: object) -> JsonObject:
     if isinstance(item, dict):
         return item
     model_dump = getattr(item, "model_dump", None)
@@ -238,7 +242,7 @@ def _dump_content_item(item: Any) -> dict[str, Any]:
     return {"type": getattr(item, "type", "unknown"), "text": getattr(item, "text", str(item))}
 
 
-def _call_result(result: Any) -> ToolCallResult:
+def _call_result(result: object) -> ToolCallResult:
     if isinstance(result, ToolCallResult):
         return result
     try:
@@ -252,11 +256,14 @@ def _call_result(result: Any) -> ToolCallResult:
             "content": content,
             "isError": getattr(result, "isError", None),
             "is_error": getattr(result, "is_error", None),
-        }
+        },
     )
 
 
-def _streamable_kwargs(client: Any, headers: dict[str, Any] | None) -> dict[str, Any]:
+def _streamable_kwargs(
+    client: Callable[..., object],
+    headers: dict[str, str] | None,
+) -> dict[str, dict[str, str]]:
     if not headers:
         return {}
     try:
@@ -273,7 +280,7 @@ def _streamable_kwargs(client: Any, headers: dict[str, Any] | None) -> dict[str,
 async def _open_transport(
     entry: McpInfra,
     stack: AsyncExitStack,
-) -> tuple[Any, Any]:
+) -> tuple[object, object]:
     _ClientSession, StdioServerParameters = _resolve_mcp_objects()
     transport = _normalize_transport(entry.transport)
 
@@ -288,7 +295,7 @@ async def _open_transport(
 
     streamable_http_client = _resolve_streamable_http_client()
     kwargs = _streamable_kwargs(streamable_http_client, entry.headers)
-    values: tuple[Any, ...]
+    values: tuple[object, ...]
     if kwargs:
         try:
             values = await stack.enter_async_context(streamable_http_client(entry.url, **kwargs))
@@ -312,7 +319,7 @@ async def _with_session(entry: McpInfra, call):
 
 
 async def _with_live_session(entry: McpInfra, callback):
-    async def run(session: Any):
+    async def run(session: McpSessionPort):
         client = LiveMCPClient(session)
         result = callback(client)
         if inspect.isawaitable(result):
@@ -342,7 +349,7 @@ def list_tools_sync(entry: McpInfra) -> list[ToolInfo]:
 async def _call_tool_async(
     entry: McpInfra,
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
 ) -> ToolCallResult:
     result = await _with_session(entry, lambda session: session.call_tool(tool_name, arguments))
     return _call_result(result)
@@ -351,7 +358,7 @@ async def _call_tool_async(
 async def call_tool(
     entry: McpInfra,
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
 ) -> ToolCallResult:
     return await _call_tool_async(entry, tool_name, arguments)
 
@@ -359,7 +366,7 @@ async def call_tool(
 def call_tool_sync(
     entry: McpInfra,
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: ToolArguments,
 ) -> ToolCallResult:
     return _run_sync(_call_tool_async(entry, tool_name, arguments))
 

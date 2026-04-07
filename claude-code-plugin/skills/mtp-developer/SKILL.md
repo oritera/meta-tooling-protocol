@@ -80,7 +80,7 @@ mtp add python mytools --path ./my_tools.py
 This adds an entry to `infra.yaml`. The tools become available via:
 
 ```python
-from mtp.infra import mytools
+from mtp.tools import mytools
 mytools.math.add(a=1, b=2)
 ```
 
@@ -120,7 +120,7 @@ mtp add python analytics --path ./analytics.py
 ```
 
 ```python
-from mtp.infra import analytics
+from mtp.tools import analytics
 analytics.stats.mean(values=[1.0, 2.0, 3.0, 4.0])
 # 2.5
 ```

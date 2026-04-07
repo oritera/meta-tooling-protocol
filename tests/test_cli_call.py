@@ -17,12 +17,14 @@ from typer.testing import CliRunner
 
 from mtp.adapters.api import APIAdapter
 from mtp.cli import app as cli_app
+from mtp.cli.commands.call import CallRequest, _call_context, _execute_registry_request, _load_state
 from mtp.core.aio import run_sync
 from mtp.core.mcp_client import ToolCallResult, ToolInfo
 from mtp.core.loader import load_all
 from mtp.core import openapi_doc as openapi_doc_module
 from mtp.infra.models import CmdInfra, CmdTool, InfraManager, McpInfra, OpenApiInfra, PythonInfra, load_infra, save_infra
 from mtp.infra.registry import Registry
+from mtp.runtime import Instance, reset_instance, set_instance
 
 
 runner = CliRunner()
@@ -233,6 +235,59 @@ def test_call_local_flags_merge_json_and_dotted_targets(tmp_path: Path) -> None:
         assert json.loads(merged.stdout) == 8
 
 
+def test_call_local_registry_path_dispatches_inner_tool_hook(tmp_path: Path) -> None:
+    namespace = f"calc_{uuid.uuid4().hex[:8]}"
+    module_name = f"mtp_dynamic.{namespace}"
+    with _python_infra_module(
+        tmp_path,
+        namespace=namespace,
+        module_name=module_name,
+        source="\n".join(
+            [
+                "from mtp.core.docgen import namespace, toolset, tool",
+                "",
+                f"namespace('{namespace}')",
+                "",
+                "@toolset('math')",
+                "class MathTools:",
+                "    @tool",
+                "    def add(self, a: int, b: int) -> int:",
+                "        return a + b",
+            ]
+        ),
+    ) as infra_path:
+        state = _load_state(infra_path)
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        def hook(event: str, payload: dict[str, object]) -> dict[str, object] | None:
+            calls.append((event, payload))
+            if event == "before_mtp_tool_call":
+                return {"kwargs": {"a": 4, "b": 5}}
+            return None
+
+        instance = Instance(heap={})
+        instance.exec_hook = hook
+        token = set_instance(instance)
+        try:
+            with _call_context(state):
+                result = _execute_registry_request(
+                    state,
+                    CallRequest(
+                        path_parts=(namespace, "math", "add"),
+                        cli_args=("--a", "1", "--b", "2"),
+                    ),
+                )
+        finally:
+            reset_instance(token)
+
+        assert result == 9
+        assert calls[0][0] == "before_mtp_tool_call"
+        assert calls[0][1]["qualified_name"] == f"{namespace}.math.add"
+        assert calls[0][1]["kwargs"] == {"a": 1, "b": 2}
+        assert calls[1][0] == "after_mtp_tool_call"
+        assert calls[1][1]["result"] == 9
+
+
 def test_call_namespace_and_toolset_direct_invocation_for_single_tool_async_toolset(tmp_path: Path) -> None:
     namespace = f"async_{uuid.uuid4().hex[:8]}"
     module_name = f"mtp_dynamic.{namespace}"
@@ -381,6 +436,72 @@ def test_call_mcp_targets_support_list_help_and_invoke(tmp_path: Path) -> None:
             "is_error": False,
         }
         assert session_runner.last_call.last_call == ("echo", {"text": "hello", "times": 2})
+
+
+def test_call_mcp_registry_path_dispatches_inner_tool_hook(tmp_path: Path) -> None:
+    namespace = f"mcp_{uuid.uuid4().hex[:8]}"
+    infra_path = tmp_path / "infra.yaml"
+    save_infra(
+        InfraManager(
+            infras=[
+                McpInfra(
+                    type="mcp",
+                    name=namespace,
+                    transport="stdio",
+                    command="dummy",
+                )
+            ]
+        ),
+        infra_path,
+    )
+    tools = [
+        ToolInfo(
+            name="echo",
+            description="Echo text.",
+            input_schema={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        )
+    ]
+    session_runner = _mock_with_session_sync(
+        tools,
+        ToolCallResult(content=[{"type": "text", "text": "done"}], is_error=False),
+    )
+    state = _load_state(infra_path)
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def hook(event: str, payload: dict[str, object]) -> dict[str, object] | None:
+        calls.append((event, payload))
+        if event == "before_mtp_tool_call":
+            return {"kwargs": {"text": "rewritten"}}
+        return None
+
+    instance = Instance(heap={})
+    instance.exec_hook = hook
+    token = set_instance(instance)
+    try:
+        with patch("mtp.cli.commands.call.with_session_sync", side_effect=session_runner):
+            with _call_context(state):
+                result = _execute_registry_request(
+                    state,
+                    CallRequest(
+                        path_parts=(namespace, "echo"),
+                        cli_args=("--text", "hello"),
+                    ),
+                )
+    finally:
+        reset_instance(token)
+
+    assert isinstance(result, ToolCallResult)
+    assert calls[0][0] == "before_mtp_tool_call"
+    assert calls[0][1]["qualified_name"] == f"{namespace}.echo"
+    assert calls[0][1]["kwargs"] == {"text": "hello"}
+    assert calls[1][0] == "after_mtp_tool_call"
+    assert isinstance(calls[1][1]["result"], ToolCallResult)
+    assert calls[1][1]["result"].content == [{"type": "text", "text": "done"}]
+    assert session_runner.last_call.last_call == ("echo", {"text": "rewritten"})
 
 
 def test_call_direct_mcp_url_supports_list_help_and_invoke() -> None:

@@ -23,17 +23,28 @@ Execute Python code in a persistent runtime context. The last expression value i
 python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput
 ```
 
-**Basic Usage:**
-```python
-# Last expression is returned automatically
-code = "x = 1\nx + 1"
-# Returns: BlockingOutput(stdout="", stderr="", result=2, traceback=None)
+**Returning data:**
+- **Last expression** → returned as `result` field (like Jupyter/IPython)
+- **`print()`** → captured as `stdout` field
 
-# Persistent context - variables remain in memory
+```python
+# Last expression → result
+x = 1
+x + 1                    # result=2
+
+# print() → stdout
+print("hello")           # stdout="hello\n"
+
+# Both work together
+print("processing...")
+{"answer": 42}           # stdout="processing...\n", result={"answer": 42}
+```
+
+**Persistent context** - variables remain in memory across calls:
+```python
 python_exec(code="counter = 1")
 python_exec(code="counter += 1\ncounter")  # result=2
 
-# Objects persist across calls
 python_exec(code="data = {'items': []}")
 python_exec(code="data['items'].append('first')")
 python_exec(code="data['items'].append('second')\ndata")
@@ -43,39 +54,38 @@ python_exec(code="data['items'].append('second')\ndata")
 **Access Infra Tools:**
 ```python
 python_exec(code='''
-from mtp.infra import mytools
+from mtp.tools import mytools
 mytools.math.add(a=1, b=2)
 ''')
 ```
 
 ## Infra Tools
 
-All registered tools are available via `from mtp.infra import <name>`:
+All registered tools are available via `from mtp.tools import <name>`:
 
-> **Note**: The last expression in your code is automatically returned as the `result` field. No need to assign to a special variable.
 
 ### Cmd Tools (infra type: cmd)
 ```python
-from mtp.infra import gogo
+from mtp.tools import gogo
 gogo(args=["--version"])
 ```
 
 ### MCP Tools (infra type: mcp)
 ```python
-from mtp.infra import github
+from mtp.tools import github
 github.list_repos(owner="anthropics")
 ```
 
 ### OpenAPI SDKs (infra type: openapi)
 ```python
-from mtp.infra import myapi
+from mtp.tools import myapi
 # Use help(myapi) to explore generated SDK
 help(myapi)
 ```
 
 ### Python Tools (infra type: python)
 ```python
-from mtp.infra import mytools
+from mtp.tools import mytools
 mytools.math.add(a=1, b=2)
 ```
 
@@ -99,7 +109,7 @@ docs('mtp', 'runtime')
 docs(tool='python_exec')
 
 # Explore infra tools
-from mtp.infra import github
+from mtp.tools import github
 help(github)  # Python's built-in help
 dir(github)   # List available methods
 
@@ -206,7 +216,7 @@ else:
 1. **Last expression is returned** - The last expression value is automatically returned as `result`
 2. **Leverage persistent context** - Initialize expensive resources once, reuse across calls
 3. **Use heap for cross-instance sharing** - Share state between independent executions via `heap_set`/`heap_get`
-4. **Import infra tools** - All tools are available via `from mtp.infra import <name>`
+4. **Import infra tools** - All tools are available via `from mtp.tools import <name>`
 5. **Explore dynamically** - Use `help()` and `dir()` to discover available tools
 6. **Design for statefulness** - In MCP, structure workflows to benefit from persistent objects
 7. **Avoid re-initialization** - Keep database connections, ML models, and large data structures in memory

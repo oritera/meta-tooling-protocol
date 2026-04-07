@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable
+from functools import wraps
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from mtp.core.markdown import md_section as _md_section, md_code as _md_code
 from mtp.infra.models import CmdInfra, McpInfra, OpenApiInfra, PythonInfra
+from mtp.runtime.runtime import ToolCallSpec, run_async_tool_call, run_sync_tool_call
 
 __all__ = [
     "DocModel",
@@ -118,19 +120,73 @@ class ToolModel(BaseModel):
     def man(self) -> str:
         return self.docmodel.man(self.name)
 
-    async def acall(self, *args: object, **kwargs: object) -> object:
-        """Async dispatch: sync tools run in threadpool, async tools are awaited."""
+    @property
+    def qualified_name(self) -> str:
+        parts = [part for part in (self.namespace, self.toolset, self.name) if part]
+        return ".".join(parts)
+
+    def call_spec(self, *, infra_type: str = "") -> ToolCallSpec:
+        return ToolCallSpec(
+            namespace=self.namespace,
+            toolset=self.toolset,
+            tool_name=self.name,
+            qualified_name=self.qualified_name,
+            infra_type=infra_type,
+        )
+
+    def wrap_callable(
+        self,
+        func: ToolCallable | None = None,
+        *,
+        infra_type: str = "",
+    ) -> ToolCallable:
+        target = func or self.func
+        spec = self.call_spec(infra_type=infra_type)
+
         if self.is_async:
-            return await self.func(*args, **kwargs)
-        from mtp.core.aio import run_in_threadpool
-        return await run_in_threadpool(self.func, *args, **kwargs)
+            @wraps(target)
+            async def _async_wrapped(*args: object, **kwargs: object) -> object:
+                return await run_async_tool_call(
+                    spec,
+                    target,
+                    args,
+                    kwargs,
+                    is_async=True,
+                )
+
+            return _async_wrapped
+
+        @wraps(target)
+        def _sync_wrapped(*args: object, **kwargs: object) -> object:
+            return run_sync_tool_call(
+                spec,
+                target,
+                args,
+                kwargs,
+                is_async=False,
+            )
+
+        return _sync_wrapped
+
+    async def acall(self, *args: object, **kwargs: object) -> object:
+        """Async dispatch with hook-aware wrapping."""
+        return await run_async_tool_call(
+            self.call_spec(),
+            self.func,
+            args,
+            kwargs,
+            is_async=self.is_async,
+        )
 
     def call(self, *args: object, **kwargs: object) -> object:
-        """Sync dispatch: async tools use run_sync, sync tools are called directly."""
-        if not self.is_async:
-            return self.func(*args, **kwargs)
-        from mtp.core.aio import run_sync
-        return run_sync(self.func(*args, **kwargs))
+        """Sync dispatch with hook-aware wrapping."""
+        return run_sync_tool_call(
+            self.call_spec(),
+            self.func,
+            args,
+            kwargs,
+            is_async=self.is_async,
+        )
 
 
 class ToolsetModel(BaseModel):

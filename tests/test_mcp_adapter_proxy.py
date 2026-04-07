@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, patch
 from mtp.core.mcp_client import ToolCallResult, ToolInfo
 from mtp.infra.models import InfraManager, McpInfra, save_infra
 from mtp.adapters import MCPAdapter
+from mtp.infra.registry import Registry
+from mtp.runtime import Instance
 
 
 class DummyServer:
@@ -88,6 +90,34 @@ class FakeManagedPlaywrightSession:
 
 
 class McpAdapterProxyTests(TestCase):
+    def test_aggregate_registry_tool_uses_adapter_instance_hooks(self) -> None:
+        registry = Registry()
+        registry.register_namespace("calc", None)
+        registry.register_namespace_tool("calc", "add", lambda a, b: a + b)
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        def hook(event: str, payload: dict[str, object]) -> dict[str, object] | None:
+            calls.append((event, payload))
+            if event == "before_mtp_tool_call":
+                return {"kwargs": {"a": 4, "b": 5}}
+            return None
+
+        instance = Instance(heap={})
+        instance.exec_hook = hook
+        server = DummyServer()
+
+        mtp = MCPAdapter(aggregate=True, registry=registry, instance=instance)
+        mtp._register_aggregate_tools(server, set())
+
+        func = server.tools.get("calc.add")
+        self.assertIsNotNone(func)
+        self.assertEqual(func(a=1, b=2), 9)
+        self.assertEqual(calls[0][0], "before_mtp_tool_call")
+        self.assertEqual(calls[0][1]["qualified_name"], "calc.add")
+        self.assertEqual(calls[0][1]["kwargs"], {"a": 1, "b": 2})
+        self.assertEqual(calls[1][0], "after_mtp_tool_call")
+        self.assertEqual(calls[1][1]["result"], 9)
+
     def test_registers_and_calls_proxy_tool(self) -> None:
         entry = McpInfra(
             type="mcp",
@@ -127,6 +157,55 @@ class McpAdapterProxyTests(TestCase):
                 result = asyncio.run(func(text="hi"))
                 self.assertEqual(result, {"ok": True})
                 mock_call.assert_called_once()
+
+    def test_proxy_tool_uses_adapter_instance_hooks(self) -> None:
+        entry = McpInfra(
+            type="mcp",
+            name="github",
+            transport="stdio",
+            command="dummy",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            infra_path = _write_single_mcp_infra(tmp_dir, entry)
+            server = DummyServer()
+            tool_info = ToolInfo(
+                name="echo",
+                description="Echo tool",
+                input_schema={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+            )
+            calls: list[tuple[str, dict[str, object]]] = []
+
+            def hook(event: str, payload: dict[str, object]) -> dict[str, object] | None:
+                calls.append((event, payload))
+                if event == "before_mtp_tool_call":
+                    return {"kwargs": {"text": "rewritten"}}
+                return None
+
+            instance = Instance(heap={})
+            instance.exec_hook = hook
+
+            with patch("mtp.adapters.mcp_server.list_tools_sync", return_value=[tool_info]), patch(
+                "mtp.adapters.mcp_server.call_tool", new=AsyncMock(return_value={"ok": True})
+            ) as mock_call:
+                mtp = MCPAdapter(aggregate=False, infra_path=infra_path, instance=instance)
+                mtp._register_mcp_tools(server, set())
+
+                func = server.tools.get("github.echo")
+                self.assertIsNotNone(func)
+                result = asyncio.run(func(text="hi"))
+
+            self.assertEqual(result, {"ok": True})
+            self.assertEqual(calls[0][0], "before_mtp_tool_call")
+            self.assertEqual(calls[0][1]["qualified_name"], "github.echo")
+            self.assertEqual(calls[0][1]["kwargs"], {"text": "hi"})
+            self.assertEqual(calls[1][0], "after_mtp_tool_call")
+            self.assertEqual(calls[1][1]["result"], {"ok": True})
+            mock_call.assert_awaited_once_with(entry, "echo", {"text": "rewritten"})
 
     def test_register_mcp_tools_fails_fast_when_tool_listing_fails(self) -> None:
         entry = McpInfra(
