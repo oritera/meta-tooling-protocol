@@ -4,6 +4,22 @@ Public API:
     run_sync          -- run a coroutine from any (sync or async) context
     run_in_threadpool -- run a sync function without blocking the event loop
     is_async_callable -- detect async callables (unwraps partial, checks __call__)
+
+Threading model:
+    MTP uses a single background daemon event loop (_bg_loop) running on a
+    dedicated thread (_bg_thread).  All async work (Instance.exec, hooks,
+    async tools) is funnelled through this loop.
+
+    When sync code needs to call async code, ``run_sync`` submits the
+    coroutine to _bg_loop and blocks the *calling* thread until the result
+    is ready.  This is safe as long as the calling thread is NOT the
+    _bg_thread itself.
+
+    IPython's ``run_cell_async`` is dispatched to a worker thread via
+    ``asyncio.to_thread`` inside ``Instance.exec``.  This keeps the
+    bg_loop free so that sync tools called from within cells (e.g.
+    ``glob()``, ``read()``) can safely use ``run_sync`` to submit
+    hook coroutines back to bg_loop without deadlocking.
 """
 
 from __future__ import annotations
@@ -14,7 +30,6 @@ import contextvars
 import functools
 import inspect
 import threading
-from contextvars import copy_context
 from typing import Any, Callable, Coroutine, TypeVar
 
 T = TypeVar("T")
@@ -59,16 +74,15 @@ def run_sync(
     """Run *coro* from any context and return its result.
 
     * No running loop -> ``asyncio.run()`` (fast path, zero overhead).
-    * Running loop    -> schedule on a background daemon loop via
-      ``run_coroutine_threadsafe`` and block until done.
+    * Running loop    -> schedule on the shared background loop and
+      block the current thread until done.
 
-    Args:
-        coro: The coroutine to execute.
-        timeout: Maximum seconds to wait. ``None`` means wait forever.
-                 Raises ``TimeoutError`` if exceeded.
+    Must NOT be called from the bg_loop thread — that would deadlock.
+    Cell execution is dispatched to a worker thread (see
+    ``Instance._run_cell_in_thread``) to keep bg_loop free.
     """
     try:
-        current_loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
     except RuntimeError:
         if timeout is not None:
             return asyncio.run(asyncio.wait_for(coro, timeout))

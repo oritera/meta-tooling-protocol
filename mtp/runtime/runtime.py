@@ -1051,36 +1051,24 @@ class Instance(BaseModel):
         try:
             async with _async_shell_lock:
                 saved_ns = shell.user_ns
-                original_cwd: str | None = None
                 exec_cwd = self._exec_cwd_override or get_exec_cwd()
                 exec_cwd_str = str(exec_cwd) if exec_cwd is not None else None
-                added_sys_path = False
                 shell.user_ns = self._user_ns
                 try:
-                    if exec_cwd_str:
-                        original_cwd = os.getcwd()
-                        os.chdir(exec_cwd_str)
-                        if exec_cwd_str not in sys.path:
-                            sys.path.insert(0, exec_cwd_str)
-                            added_sys_path = True
-                    try:
-                        with _push_cwd(exec_cwd), capture_output() as captured:
-                            exec_result = await shell.run_cell_async(code, store_history=True)
-                        error = exec_result.error_in_exec or exec_result.error_before_exec
-                        stdout_text = captured.stdout
-                        stderr_text = captured.stderr
-                    except Exception as exc:
-                        error = exc
-                        captured = None
-                        exec_result = None
+                    # Run cell in a worker thread so that sync tools called from
+                    # within the cell can safely use run_sync() → bg_loop without
+                    # deadlocking (bg_loop is free while we await to_thread here).
+                    exec_result, captured = await asyncio.to_thread(
+                        self._run_cell_in_thread, shell, code, exec_cwd_str
+                    )
+                    error = exec_result.error_in_exec or exec_result.error_before_exec if exec_result else None
+                    stdout_text = captured.stdout if captured else ""
+                    stderr_text = captured.stderr if captured else ""
+                except Exception as exc:
+                    error = exc
+                    exec_result = None
+                    captured = None
                 finally:
-                    if added_sys_path:
-                        try:
-                            sys.path.remove(exec_cwd_str)
-                        except ValueError:
-                            pass
-                    if original_cwd is not None:
-                        os.chdir(original_cwd)
                     shell.user_ns = saved_ns
         finally:
             _current_instance.reset(token)
@@ -1117,6 +1105,52 @@ class Instance(BaseModel):
             })
 
         return output
+
+    def _run_cell_in_thread(
+        self,
+        shell: "InteractiveShell",
+        code: str,
+        exec_cwd_str: str | None,
+    ) -> tuple:
+        """Execute a cell synchronously in a worker thread.
+
+        Called via ``asyncio.to_thread`` so the bg_loop remains free to
+        process ``run_sync`` submissions from tools called within the cell.
+        Returns ``(exec_result, captured)``.
+        """
+        import asyncio as _asyncio
+
+        original_cwd: str | None = None
+        added_sys_path = False
+        try:
+            if exec_cwd_str:
+                original_cwd = os.getcwd()
+                os.chdir(exec_cwd_str)
+                if exec_cwd_str not in sys.path:
+                    sys.path.insert(0, exec_cwd_str)
+                    added_sys_path = True
+
+            exec_cwd = Path(exec_cwd_str) if exec_cwd_str else None
+            with _push_cwd(exec_cwd), capture_output() as captured:
+                # Create a temporary event loop for IPython's async cell runner.
+                # run_sync() calls from tools will submit to bg_loop (different
+                # thread) — no deadlock.
+                loop = _asyncio.new_event_loop()
+                try:
+                    exec_result = loop.run_until_complete(
+                        shell.run_cell_async(code, store_history=True)
+                    )
+                finally:
+                    loop.close()
+            return exec_result, captured
+        finally:
+            if added_sys_path:
+                try:
+                    sys.path.remove(exec_cwd_str)
+                except ValueError:
+                    pass
+            if original_cwd is not None:
+                os.chdir(original_cwd)
 
     async def _call_exec_hook(self, event: str, payload: ExecHookPayload) -> ExecHookResult:
         """Invoke exec_hook; async callables are awaited, sync run in thread pool."""

@@ -78,10 +78,21 @@ class _NamespaceProxy:
         toolset = self._namespace.toolsets.get(name)
         if toolset is not None:
             return _ToolsetProxy(toolset, infra_type=self._namespace.infra_type or "")
+        # Fallthrough: if namespace has exactly one toolset, delegate to it.
+        # This avoids the `fs.fs.glob` stutter when namespace and toolset share a name.
+        if len(self._namespace.toolsets) == 1 and not self._namespace.tools:
+            sole_ts = next(iter(self._namespace.toolsets.values()))
+            if name in sole_ts.tools:
+                proxy = _ToolsetProxy(sole_ts, infra_type=self._namespace.infra_type or "")
+                return getattr(proxy, name)
         raise AttributeError(name)
 
     def __dir__(self):
         names = set(self._namespace.tools.keys()) | set(self._namespace.toolsets.keys())
+        # When there's a single toolset, also expose its tools at namespace level
+        if len(self._namespace.toolsets) == 1 and not self._namespace.tools:
+            sole_ts = next(iter(self._namespace.toolsets.values()))
+            names |= set(sole_ts.tools.keys())
         return sorted(names)
 
 
