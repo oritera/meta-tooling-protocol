@@ -195,9 +195,7 @@ class MCPAdapter:
             if tool_name in registered:
                 continue
             func = entry.func
-            if entry.toolset:
-                if entry.toolset_obj is None:
-                    raise RuntimeError(f"Toolset {entry.namespace}.{entry.toolset} has no class to instantiate")
+            if entry.toolset and entry.toolset_obj is not None:
                 instance = toolset_instances.get(entry.toolset_obj)
                 if instance is None:
                     try:

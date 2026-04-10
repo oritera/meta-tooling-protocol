@@ -118,6 +118,23 @@ class McpAdapterProxyTests(TestCase):
         self.assertEqual(calls[1][0], "after_mtp_tool_call")
         self.assertEqual(calls[1][1]["result"], 9)
 
+    def test_aggregate_registry_supports_function_toolsets(self) -> None:
+        registry = Registry()
+        registry.register_namespace("agent", None)
+        registry.register_toolset("agent", "agent", None)
+
+        async def subagent(prompt: str, *, description: str = "") -> dict[str, str]:
+            return {"prompt": prompt, "description": description}
+
+        registry.register_tool("agent", "agent", "subagent", subagent)
+
+        server = DummyServer()
+        mtp = MCPAdapter(aggregate=True, registry=registry)
+        mtp._register_aggregate_tools(server, set())
+
+        func = server.tools.get("agent.agent.subagent")
+        self.assertIsNotNone(func)
+
     def test_registers_and_calls_proxy_tool(self) -> None:
         entry = McpInfra(
             type="mcp",
