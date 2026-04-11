@@ -90,6 +90,45 @@ class FakeManagedPlaywrightSession:
 
 
 class McpAdapterProxyTests(TestCase):
+    def test_aggregate_single_infra_path_resolves_relative_python_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            tools_dir = root / "tools"
+            tools_dir.mkdir()
+            (tools_dir / "alpha.py").write_text(
+                "\n".join([
+                    'from mtp.core.docgen import namespace, toolset, tool',
+                    '',
+                    'namespace("alpha")',
+                    'toolset("alpha")',
+                    '',
+                    '@tool()',
+                    'def ping() -> str:',
+                    '    return "pong"',
+                    '',
+                ]),
+                encoding="utf-8",
+            )
+            infra_path = root / "infra.yaml"
+            infra_path.write_text(
+                "\n".join([
+                    "infras:",
+                    "- type: python",
+                    "  name: alpha",
+                    "  path: tools/alpha.py",
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+
+            server = DummyServer()
+            mtp = MCPAdapter(aggregate=True, infra_path=infra_path)
+            mtp._register_aggregate_tools(server, set())
+
+            func = server.tools.get("alpha.alpha.ping")
+            self.assertIsNotNone(func)
+            self.assertEqual(func(), "pong")
+
     def test_aggregate_registry_tool_uses_adapter_instance_hooks(self) -> None:
         registry = Registry()
         registry.register_namespace("calc", None)

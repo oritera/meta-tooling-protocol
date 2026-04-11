@@ -830,6 +830,9 @@ class Instance(BaseModel):
     def register_builtin(self, name: str, value: object) -> None:
         self.builtins[name] = value
 
+    def get_builtin(self, name: str) -> object | None:
+        return self.builtins.get(name)
+
     def use(
         self,
         namespace: str,
