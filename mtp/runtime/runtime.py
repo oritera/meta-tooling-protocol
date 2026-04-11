@@ -883,6 +883,7 @@ class Instance(BaseModel):
                 if tools_set is not None and t_name not in tools_set:
                     continue
                 wrapped = t_model.wrap_callable(infra_type=ns.infra_type or "")
+                wrapped = self._ensure_sync_builtin(wrapped)
                 self.builtins.setdefault(t_name, wrapped)
 
         # Toolset-level tools — instantiate class and bind methods
@@ -903,9 +904,37 @@ class Instance(BaseModel):
                         toolset_instances[cls] = inst
                     func = func.__get__(inst, cls)
                 wrapped = t_model.wrap_callable(func, infra_type=ns.infra_type or "")
+                wrapped = self._ensure_sync_builtin(wrapped)
                 self.builtins.setdefault(t_name, wrapped)
 
         return self
+
+    @staticmethod
+    def _ensure_sync_builtin(fn: object) -> object:
+        """Wrap async callables so they work without ``await`` in IPython cells.
+
+        IPython's ``autoawait`` only handles top-level ``await expr``
+        statements. When an LLM generates ``submit_checkpoint(...)``
+        without ``await``, the raw coroutine is returned and never
+        executed.  This bridge makes both patterns work::
+
+            result = submit_checkpoint(...)          # sync bridge
+            result = await submit_checkpoint(...)    # also works (autoawait)
+        """
+        import inspect
+        if not inspect.iscoroutinefunction(fn):
+            return fn
+
+        from functools import wraps
+        from mtp.core.aio import run_sync
+
+        @wraps(fn)  # type: ignore[arg-type]
+        def _sync_bridge(*args: object, **kwargs: object) -> object:
+            return run_sync(fn(*args, **kwargs))  # type: ignore[operator]
+
+        # Preserve the original async function for callers that need it
+        _sync_bridge._async_original = fn  # type: ignore[attr-defined]
+        return _sync_bridge
 
     def last_heap_item(self) -> object | None:
         if not self.heap:
