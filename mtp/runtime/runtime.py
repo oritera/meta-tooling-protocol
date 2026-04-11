@@ -200,6 +200,30 @@ def _begin_tool_trace() -> tuple[Token, Token]:
     return trace_token, stack_token
 
 
+def _sanitize_result(value: object) -> object:
+    """Ensure the result value is JSON-serializable.
+
+    IPython cell results may contain arbitrary Python objects (coroutines,
+    types, generators, etc.) that cannot be serialized by pydantic.
+    Convert them to safe string representations.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_result(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _sanitize_result(v) for k, v in value.items()}
+    # Try JSON serialization as a quick check
+    import json
+    try:
+        json.dumps(value)
+        return value
+    except (TypeError, ValueError):
+        return repr(value)
+
+
 def _end_tool_trace(tokens: tuple[Token, Token]) -> list[ToolCallTrace]:
     trace_token, stack_token = tokens
     trace = _tool_trace_buffer.get() or []
@@ -1123,7 +1147,7 @@ class Instance(BaseModel):
         output = BlockingOutput(
             stdout=stdout_text,
             stderr=stderr_text,
-            result=result_value,
+            result=_sanitize_result(result_value),
             tool_calls=tool_calls,
             traceback=tb,
         )
