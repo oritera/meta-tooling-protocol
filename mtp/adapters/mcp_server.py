@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TypeAlias
 
 from mtp.infra.registry import DocModel, ToolModel, iter_infra_namespaces
-from mtp.core.docgen import iter_registered_tools
+from mtp.core.docgen import RegisteredTool, iter_registered_tools
 from mtp.core.mcp_client import call_tool, list_tools_sync
 from mtp.core.session_manager import SessionManager
 from mtp.infra import get_registry
@@ -53,7 +53,7 @@ class MCPAdapter:
         elif infra_path is not None:
             resolved_infra = load_infra(infra_path)
             built_registry = Registry()
-            load_all(resolved_infra, registry=built_registry)
+            load_all(resolved_infra, registry=built_registry, base=infra_path.parent)
             self._registry = built_registry
         else:
             resolved_infra = InfraManager()
@@ -123,7 +123,7 @@ class MCPAdapter:
         descriptions = tool_descriptions(registry=self._registry)
         registered: set[str] = set()
 
-        async def python_exec(code: str, notebook_path: str | None = None) -> BlockingOutput:
+        async def python_exec(code: str, notebook_path: str | None = None, timeout: int | None = None) -> BlockingOutput:
             request = BlockingInput(code=code, notebook_path=notebook_path)
             return await exec_blocking_with_instance(request, self._instance, set_notebook=True)
 
@@ -188,16 +188,22 @@ class MCPAdapter:
     def _register_aggregate_tools(self, server, registered: set[str]) -> None:
         tool = server.tool
         toolset_instances: dict[type, object] = {}
+
+        # First pass: collect all entries and detect bare-name collisions.
+        entries: list[RegisteredTool] = []
+        bare_name_count: dict[str, int] = {}
         for entry in iter_registered_tools(registry_override=self._registry):
             if not self._match(entry.namespace, entry.toolset, entry.name):
                 continue
+            entries.append(entry)
+            bare_name_count[entry.name] = bare_name_count.get(entry.name, 0) + 1
+
+        for entry in entries:
             tool_name = self._qualified_tool_name(entry.namespace, entry.toolset, entry.name)
             if tool_name in registered:
                 continue
             func = entry.func
-            if entry.toolset:
-                if entry.toolset_obj is None:
-                    raise RuntimeError(f"Toolset {entry.namespace}.{entry.toolset} has no class to instantiate")
+            if entry.toolset and entry.toolset_obj is not None:
                 instance = toolset_instances.get(entry.toolset_obj)
                 if instance is None:
                     try:
@@ -214,8 +220,16 @@ class MCPAdapter:
                 infra_type=self._namespace_infra_type(entry.namespace),
             )
             description = entry.docmodel.description
-            tool(name=tool_name, description=description)(self._bind_instance_context(wrapped))
+            bound = self._bind_instance_context(wrapped)
+            tool(name=tool_name, description=description)(bound)
             registered.add(tool_name)
+
+            # Also register bare tool name when it is unique across namespaces.
+            bare = entry.name
+            if bare != tool_name and bare not in registered and bare_name_count.get(bare, 0) <= 1:
+                tool(name=bare, description=description)(bound)
+                registered.add(bare)
+
         self._register_mcp_tools(server, registered)
 
     def _match(self, namespace: str, toolset: str | None, name: str) -> bool:

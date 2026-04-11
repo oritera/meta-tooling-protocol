@@ -29,7 +29,7 @@ def load_all(
     loaded: list[str] = []
 
     # 1. Python tools (already idempotent via sys.modules guard)
-    loaded.extend(load_tools(infra, registry=target))
+    loaded.extend(load_tools(infra, registry=target, base=Path(base) if base is not None else None))
     for entry in infra.python:
         target.register_python(entry.name, entry)
 

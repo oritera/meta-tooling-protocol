@@ -105,6 +105,7 @@ def load_tools(
     infra: InfraManager | None = None,
     *,
     registry: Registry | None = None,
+    base: Path | None = None,
 ) -> list[str]:
     infra = infra or load_infra()
     loaded: list[str] = []
@@ -114,7 +115,7 @@ def load_tools(
         token = set_context_registry(registry)
     try:
         for entry in infra.python:
-            path = resolve_path(entry.path)
+            path = resolve_path(entry.path, base=base)
             if not path.exists():
                 raise FileNotFoundError(f"Python tool '{entry.name}' not found: {path}")
             if path.is_dir():

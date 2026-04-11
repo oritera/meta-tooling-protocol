@@ -6,6 +6,7 @@ import subprocess
 from typing import Any
 
 from mtp.core.docgen import namespace, toolset, tool
+from mtp.core.subprocess_utils import run_subprocess
 
 namespace("mtp")
 toolset("shell")
@@ -28,7 +29,7 @@ def shell(
     Returns:
         Dict with keys: stdout, stderr, returncode.
     """
-    result: subprocess.CompletedProcess[str] = subprocess.run(
+    result: subprocess.CompletedProcess[str] = run_subprocess(
         command,
         shell=True,
         cwd=cwd,
