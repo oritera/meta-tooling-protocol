@@ -1205,8 +1205,8 @@ class Instance(BaseModel):
         never used across different event loops — which would deadlock
         under concurrent calls.
         """
-        from mtp.core.aio import _run_on_bg_loop
-        return _run_on_bg_loop(self.exec(code=code, builtins=builtins))
+        from mtp.core.aio import run_sync
+        return run_sync(self.exec(code=code, builtins=builtins))
 
 
 def get_instance() -> Instance | None:

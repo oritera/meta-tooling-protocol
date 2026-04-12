@@ -337,15 +337,6 @@ async def _list_tools_async(entry: McpInfra) -> list[ToolInfo]:
     return tools
 
 
-def _run_sync(coro):
-    from mtp.core.aio import run_sync
-    return run_sync(coro)
-
-
-def list_tools_sync(entry: McpInfra) -> list[ToolInfo]:
-    return _run_sync(_list_tools_async(entry))
-
-
 async def _call_tool_async(
     entry: McpInfra,
     tool_name: str,
@@ -363,13 +354,10 @@ async def call_tool(
     return await _call_tool_async(entry, tool_name, arguments)
 
 
-def call_tool_sync(
-    entry: McpInfra,
-    tool_name: str,
-    arguments: ToolArguments,
-) -> ToolCallResult:
-    return _run_sync(_call_tool_async(entry, tool_name, arguments))
+# ── sync variants (auto-generated via sync_variant) ──────────────────
 
+from mtp.core.aio import sync_variant  # noqa: E402
 
-def with_session_sync(entry: McpInfra, callback):
-    return _run_sync(_with_live_session(entry, callback))
+list_tools_sync = sync_variant(_list_tools_async, name="list_tools_sync")
+call_tool_sync = sync_variant(_call_tool_async, name="call_tool_sync")
+with_session_sync = sync_variant(_with_live_session, name="with_session_sync")

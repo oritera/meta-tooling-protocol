@@ -20,10 +20,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from mtp.core.aio import (
-    _run_on_bg_loop,
     is_async_callable,
     run_in_threadpool,
     run_sync,
+    sync_variant,
 )
 from mtp.infra.registry import (
     DocModel,
@@ -573,47 +573,62 @@ class TestContextVarPropagation:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-#  7. mcp_client._run_sync — backward compatibility
+#  7. sync_variant — unified sync wrapper factory
 # ═══════════════════════════════════════════════════════════════════════
 
-class TestMcpRunSyncCompat:
-    """_run_sync in mcp_client now delegates to aio.run_sync.
-    Verify it works from both sync and async contexts (previously crashed
-    in async context).
-    """
+class TestSyncVariant:
+    """Verify sync_variant creates correct sync wrappers from async fns."""
 
-    def test_mcp_run_sync_from_sync(self):
-        from mtp.core.mcp_client import _run_sync
+    def test_basic(self):
+        async def async_add(a: int, b: int) -> int:
+            return a + b
 
-        async def _coro():
+        add_sync = sync_variant(async_add)
+        assert add_sync(3, 4) == 7
+
+    def test_auto_suffix(self):
+        async def fetch():
+            return "data"
+
+        wrapped = sync_variant(fetch)
+        assert wrapped.__name__ == "fetch_sync"
+
+    def test_custom_name(self):
+        async def fetch():
+            return "data"
+
+        wrapped = sync_variant(fetch, name="fetch_sync")
+        assert wrapped.__name__ == "fetch_sync"
+
+    def test_no_double_suffix(self):
+        async def fetch_sync():
+            return "data"
+
+        wrapped = sync_variant(fetch_sync)
+        assert wrapped.__name__ == "fetch_sync"
+
+    def test_preserves_async_original(self):
+        async def my_func():
             return 42
 
-        assert _run_sync(_coro()) == 42
+        wrapped = sync_variant(my_func)
+        assert wrapped._async_original is my_func
 
-    def test_mcp_run_sync_from_thread_with_loop(self):
-        """Previously MCPClientError was raised; now it should work."""
-        from mtp.core.mcp_client import _run_sync
+    def test_rejects_sync_function(self):
+        def not_async():
+            pass
 
-        async def _coro():
-            return "ok"
+        with pytest.raises(TypeError):
+            sync_variant(not_async)
 
-        results: list[str] = []
-        errors: list[Exception] = []
-
-        async def _outer():
-            loop = asyncio.get_running_loop()
-
-            def _thread_fn():
-                try:
-                    results.append(_run_sync(_coro()))
-                except Exception as e:
-                    errors.append(e)
-
-            await loop.run_in_executor(None, _thread_fn)
-
-        asyncio.run(_outer())
-        assert not errors, f"Errors: {errors}"
-        assert results == ["ok"]
+    def test_mcp_client_public_api(self):
+        """list_tools_sync, call_tool_sync, with_session_sync still importable."""
+        from mtp.core.mcp_client import list_tools_sync, call_tool_sync, with_session_sync
+        assert callable(list_tools_sync)
+        assert callable(call_tool_sync)
+        assert callable(with_session_sync)
+        assert hasattr(list_tools_sync, "_async_original")
+        assert hasattr(call_tool_sync, "_async_original")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -672,7 +687,7 @@ class TestExecSyncRegression:
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestExecSyncConcurrency:
-    """exec_sync uses _run_on_bg_loop to ensure all calls share the same
+    """exec_sync uses run_sync to ensure all calls share the same
     event loop.  This avoids the asyncio.Lock cross-loop deadlock that
     occurred when multiple threads each called asyncio.run().
     """
@@ -741,14 +756,14 @@ class TestExecSyncConcurrency:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# 10. _run_on_bg_loop — dedicated tests
+# 10. run_sync — dedicated tests
 # ═══════════════════════════════════════════════════════════════════════
 
-class TestRunOnBgLoop:
-    """Verify _run_on_bg_loop always uses the background loop."""
+class TestRunSyncBgLoop:
+    """Verify run_sync always uses the persistent background loop."""
 
     def test_basic(self):
-        result = _run_on_bg_loop(_async_add(1, 2))
+        result = run_sync(_async_add(1, 2))
         assert result == 3
 
     def test_timeout(self):
@@ -756,14 +771,14 @@ class TestRunOnBgLoop:
             await asyncio.sleep(10)
 
         with pytest.raises((TimeoutError, asyncio.TimeoutError)):
-            _run_on_bg_loop(_slow(), timeout=0.05)
+            run_sync(_slow(), timeout=0.05)
 
     def test_exception_propagation(self):
         with pytest.raises(RuntimeError, match="async-boom"):
-            _run_on_bg_loop(_async_fail())
+            run_sync(_async_fail())
 
     def test_concurrent_calls_share_loop(self):
-        """All _run_on_bg_loop calls go to the same loop — no cross-loop issues."""
+        """All run_sync calls go to the same loop — no cross-loop issues."""
         from mtp.core.aio import _get_bg_loop
 
         expected_loop = _get_bg_loop()
@@ -775,7 +790,7 @@ class TestRunOnBgLoop:
             return id(loop)
 
         def _worker():
-            loop_id = _run_on_bg_loop(_get_loop_id())
+            loop_id = run_sync(_get_loop_id())
             with lock:
                 seen_loops.append(loop_id)
 
@@ -789,14 +804,14 @@ class TestRunOnBgLoop:
         assert all(lid == id(expected_loop) for lid in seen_loops)
 
     def test_from_async_context(self):
-        """_run_on_bg_loop should work even when called from within async code."""
+        """run_sync should work even when called from within async code."""
 
         async def main():
             # Called from async context — must not use the current loop
             loop = asyncio.get_running_loop()
 
             def thread_fn():
-                return _run_on_bg_loop(_async_add(10, 20))
+                return run_sync(_async_add(10, 20))
 
             result = await loop.run_in_executor(None, thread_fn)
             return result
@@ -806,7 +821,7 @@ class TestRunOnBgLoop:
     def test_propagates_contextvars(self):
         token = _test_ctx.set("bg-loop-ctx")
         try:
-            assert _run_on_bg_loop(_async_read_ctx()) == "bg-loop-ctx"
+            assert run_sync(_async_read_ctx()) == "bg-loop-ctx"
         finally:
             _test_ctx.reset(token)
 
@@ -834,11 +849,11 @@ class TestTimeoutEdgeCases:
 
         asyncio.run(_outer())
 
-    def test_run_on_bg_loop_timeout_does_not_hang(self):
+    def test_run_sync_timeout_does_not_hang(self):
         """Timeout returns quickly, doesn't hang the caller."""
         start = time.monotonic()
         with pytest.raises((TimeoutError, asyncio.TimeoutError)):
-            _run_on_bg_loop(asyncio.sleep(10), timeout=0.1)
+            run_sync(asyncio.sleep(10), timeout=0.1)
         elapsed = time.monotonic() - start
         assert elapsed < 1.0
 

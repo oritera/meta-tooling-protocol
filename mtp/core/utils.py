@@ -65,12 +65,12 @@ def exec_blocking_sync(
 ) -> BlockingOutput:
     """Sync compatibility wrapper for exec_blocking().
 
-    Uses the shared background loop (not ``run_sync``) so that the
+    Routes through the shared background loop so that the
     ``asyncio.Lock`` inside ``Instance.exec()`` is never used across
     different event loops.
     """
-    from mtp.core.aio import _run_on_bg_loop
-    return _run_on_bg_loop(exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook))
+    from mtp.core.aio import run_sync
+    return run_sync(exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook))
 
 
 async def exec_code(

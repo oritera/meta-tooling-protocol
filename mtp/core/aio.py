@@ -2,6 +2,7 @@
 
 Public API:
     run_sync          -- run a coroutine from any (sync or async) context
+    sync_variant      -- create a sync wrapper for an async function
     run_in_threadpool -- run a sync function without blocking the event loop
     is_async_callable -- detect async callables (unwraps partial, checks __call__)
 
@@ -36,6 +37,7 @@ T = TypeVar("T")
 
 __all__ = [
     "run_sync",
+    "sync_variant",
     "run_in_threadpool",
     "is_async_callable",
 ]
@@ -73,20 +75,14 @@ def run_sync(
 ) -> T:
     """Run *coro* from any context and return its result.
 
-    * No running loop -> ``asyncio.run()`` (fast path, zero overhead).
-    * Running loop    -> schedule on the shared background loop and
-      block the current thread until done.
+    Always schedules on the shared persistent background loop so that
+    stateful async resources (MCP sessions, asyncio.Lock, AsyncExitStack)
+    survive across multiple ``run_sync`` invocations.
 
     Must NOT be called from the bg_loop thread — that would deadlock.
     Cell execution is dispatched to a worker thread (see
     ``Instance._run_cell_in_thread``) to keep bg_loop free.
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        if timeout is not None:
-            return asyncio.run(asyncio.wait_for(coro, timeout))
-        return asyncio.run(coro)
     future = _submit_to_loop(_get_bg_loop(), coro)
     return future.result(timeout=timeout)
 
@@ -123,33 +119,44 @@ def _submit_to_loop(
     return future
 
 
-def _run_on_bg_loop(
-    coro: Coroutine[Any, Any, T],
+def sync_variant(
+    async_fn: Callable[..., Coroutine[Any, Any, T]],
     *,
+    name: str | None = None,
     timeout: float | None = None,
-) -> T:
-    """Schedule *coro* on the background loop and block until done.
+) -> Callable[..., T]:
+    """Create a synchronous wrapper for an async function.
 
-    Unlike :func:`run_sync`, this **always** uses the background loop —
-    even when no event loop is running in the current thread.  This
-    guarantees that all coroutines share the same loop, which is required
-    when they use ``asyncio`` synchronisation primitives (e.g.
-    ``asyncio.Lock``) that must live on a single loop.
+    The wrapper calls :func:`run_sync` to schedule the coroutine on the
+    persistent background loop and blocks until the result is ready.
 
     Args:
-        coro: The coroutine to execute.
-        timeout: Maximum seconds to wait.  Raises ``TimeoutError`` if exceeded.
+        async_fn: The async function to wrap.
+        name: Override ``__name__``.  Defaults to ``async_fn.__name__``
+              with a ``_sync`` suffix appended if not already present.
+        timeout: Default timeout forwarded to :func:`run_sync`.
+
+    Example::
+
+        async def list_tools(entry: McpInfra) -> list[ToolInfo]:
+            ...
+
+        list_tools_sync = sync_variant(list_tools)
     """
-    future = _submit_to_loop(_get_bg_loop(), coro)
-    return future.result(timeout=timeout)
+    if not inspect.iscoroutinefunction(async_fn):
+        raise TypeError(f"sync_variant requires an async function, got {type(async_fn)}")
 
+    @functools.wraps(async_fn)
+    def wrapper(*args: Any, **kwargs: Any) -> T:
+        return run_sync(async_fn(*args, **kwargs), timeout=timeout)
 
-async def _run_with_copied_context(
-    coro: Coroutine[Any, Any, T],
-    context,
-) -> T:
-    task = asyncio.create_task(coro, context=context)
-    return await task
+    sync_name = name or async_fn.__name__
+    if not sync_name.endswith("_sync"):
+        sync_name = sync_name + "_sync"
+    wrapper.__name__ = sync_name
+    wrapper.__qualname__ = sync_name
+    wrapper._async_original = async_fn  # type: ignore[attr-defined]
+    return wrapper  # type: ignore[return-value]
 
 
 # ── sync->async: asyncio.to_thread ────────────────────────────────────
