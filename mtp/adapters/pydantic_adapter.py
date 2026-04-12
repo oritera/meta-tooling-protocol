@@ -33,11 +33,15 @@ class PydanticAdapter:
 
     def tool(self) -> Callable[[BlockingInput], BlockingOutput]:
         def _tool(request: BlockingInput) -> BlockingOutput:
+            # When an explicit instance is provided (e.g. ContainerInstance for
+            # sandbox), use it directly instead of resolving from ContextVar.
+            use_ctx = self._instance is None
+
             if self._registry is None:
                 return exec_blocking_sync(
                     request,
                     self._instance,
-                    use_context=True,
+                    use_context=use_ctx,
                     set_notebook=True,
                 )
 
@@ -46,7 +50,7 @@ class PydanticAdapter:
                 return exec_blocking_sync(
                     request,
                     self._instance,
-                    use_context=True,
+                    use_context=use_ctx,
                     set_notebook=True,
                 )
             finally:
