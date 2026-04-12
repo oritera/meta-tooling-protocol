@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Optional, List
 import traceback
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 __all__ = [
     "BlockingInput",
@@ -122,7 +122,6 @@ class BlockingOutput(BaseModel):
     """Tool output."""
 
     model_config = ConfigDict(
-        arbitrary_types_allowed=True,
         json_schema_extra={
             "examples": [
                 {
@@ -140,8 +139,27 @@ class BlockingOutput(BaseModel):
     stderr: str = Field(default="", description="Captured stderr")
     result: Optional[Any] = Field(
         default=None,
-        description="Value of last expression",
+        description="Value of last expression (auto-sanitized to JSON-safe types)",
     )
+
+    @field_validator("result", mode="before")
+    @classmethod
+    def _ensure_json_safe(cls, v: object) -> object:
+        """Coerce non-serializable result values to their repr string."""
+        if v is None:
+            return None
+        if isinstance(v, (str, int, float, bool)):
+            return v
+        if isinstance(v, (list, tuple)):
+            return [cls._ensure_json_safe(item) for item in v]
+        if isinstance(v, dict):
+            return {str(k): cls._ensure_json_safe(val) for k, val in v.items()}
+        try:
+            import json
+            json.dumps(v)
+            return v
+        except (TypeError, ValueError):
+            return repr(v)
     tool_calls: list[ToolCallTrace] = Field(
         default_factory=list,
         description="Inner MTP tool call traces collected during execution",
