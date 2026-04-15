@@ -12,7 +12,6 @@ from mtp.runtime.runtime import (
 # Portable aliases expected by intent_core
 RuntimeInstance = Instance
 RuntimeExecResult = dict  # placeholder — exec results are plain dicts
-RuntimeNotebookMode = str  # placeholder — notebook mode is a string enum
 
 __all__ = [
     "ExecHook",
@@ -20,5 +19,4 @@ __all__ = [
     "ExecHookResult",
     "RuntimeExecResult",
     "RuntimeInstance",
-    "RuntimeNotebookMode",
 ]
