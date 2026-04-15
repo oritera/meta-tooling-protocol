@@ -9,6 +9,7 @@ import ast
 import contextlib
 import dataclasses
 import inspect
+import json
 import os
 from pathlib import Path
 import shlex
@@ -77,6 +78,10 @@ _global_heap: dict[str, HeapValue] = {}
 _heap_locks: dict[str, ThreadLock] = {}
 _registered_instances: dict[str, "Instance"] = {}
 _instance_registry_lock: ThreadRLock = threading.RLock()
+_DEFAULT_TOOL_RESULT_LIMIT = 2 * 1024
+_RESULT_LIMIT_UNSET = object()
+_TRUNCATED_TEXT_SUFFIX = "...[truncated]"
+_TRUNCATED_DICT_KEY = "__mtp_truncated__"
 
 
 class ToolCallBlockedError(RuntimeError):
@@ -123,6 +128,7 @@ class _ToolCallScope:
     args_snapshot: list[object]
     kwargs_snapshot: dict[str, object]
     started_at: float
+    result_limit: int | None
     token: Token
 
 
@@ -165,6 +171,163 @@ def _track_lock(key: str) -> None:
         instance._held_locks.add(key)
 
 
+def _json_size(value: object) -> int:
+    return len(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    )
+
+
+def _decode_utf8_prefix(value: bytes, limit: int) -> str:
+    prefix = value[: max(0, limit)]
+    while prefix:
+        try:
+            return prefix.decode("utf-8")
+        except UnicodeDecodeError:
+            prefix = prefix[:-1]
+    return ""
+
+
+def _truncate_text_to_limit(value: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    encoded = value.encode("utf-8")
+    if len(encoded) <= limit:
+        return value
+    suffix_bytes = _TRUNCATED_TEXT_SUFFIX.encode("utf-8")
+    if limit <= len(suffix_bytes):
+        return _decode_utf8_prefix(suffix_bytes, limit)
+    prefix = _decode_utf8_prefix(encoded, limit - len(suffix_bytes))
+    return prefix + _TRUNCATED_TEXT_SUFFIX
+
+
+def _truncate_snapshot_json(value: object, limit: int) -> object:
+    if limit <= 0:
+        return ""
+    if _json_size(value) <= limit:
+        return value
+    if isinstance(value, str):
+        return _truncate_text_to_limit(value, limit)
+    if isinstance(value, list):
+        return _truncate_snapshot_list(value, limit)
+    if isinstance(value, dict):
+        return _truncate_snapshot_dict(value, limit)
+    return _truncate_text_to_limit(str(value), limit)
+
+
+def _truncate_snapshot_list(value: list[object], limit: int) -> object:
+    result: list[object] = []
+    total_items = len(value)
+    for index, item in enumerate(value):
+        candidate = [*result, item]
+        if _json_size(candidate) <= limit:
+            result.append(item)
+            continue
+
+        remaining = total_items - index
+        shrunk_item = _truncate_snapshot_json(item, limit)
+        candidate = [*result, shrunk_item]
+        if _json_size(candidate) <= limit:
+            result = candidate
+            remaining -= 1
+
+        if remaining <= 0:
+            return result
+
+        marker = f"...[{remaining} more item(s) truncated]"
+        while True:
+            candidate = [*result, marker]
+            if _json_size(candidate) <= limit:
+                return candidate
+            if not result:
+                return _truncate_text_to_limit(marker, limit)
+            result = result[:-1]
+
+    return result
+
+
+def _truncate_snapshot_dict(value: dict[str, object], limit: int) -> object:
+    result: dict[str, object] = {}
+    items = list(value.items())
+    total_items = len(items)
+    for index, (key, item) in enumerate(items):
+        key_text = str(key)
+        candidate = {**result, key_text: item}
+        if _json_size(candidate) <= limit:
+            result[key_text] = item
+            continue
+
+        shrunk_item = _truncate_snapshot_json(item, limit)
+        candidate = {**result, key_text: shrunk_item}
+        if _json_size(candidate) <= limit:
+            result[key_text] = shrunk_item
+            remaining = total_items - index - 1
+        else:
+            remaining = total_items - index
+
+        if remaining <= 0:
+            return result
+
+        marker_value = f"{remaining} more item(s) truncated"
+        while True:
+            candidate = {**result, _TRUNCATED_DICT_KEY: marker_value}
+            if _json_size(candidate) <= limit:
+                return candidate
+            if not result:
+                return _truncate_text_to_limit(marker_value, limit)
+            result.popitem()
+
+    return result
+
+
+def _default_tool_result_limit() -> int | None:
+    instance = get_instance()
+    if instance is None:
+        return None
+    return _normalize_tool_result_limit(instance.tool_result_limit)
+
+
+def _normalize_tool_result_limit(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise TypeError("result_limit must be an integer number of bytes or None")
+    limit = int(value)
+    if limit < 0:
+        raise ValueError("result_limit must be >= 0")
+    return limit
+
+
+def _can_consume_generic_limit_kwarg(func: Callable[..., object]) -> bool:
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    for parameter in signature.parameters.values():
+        if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+            return False
+    return "limit" not in signature.parameters
+
+
+def _extract_tool_result_limit(
+    func: Callable[..., object],
+    kwargs: dict[str, object],
+) -> tuple[int | None, dict[str, object]]:
+    next_kwargs = dict(kwargs)
+    raw_limit = _RESULT_LIMIT_UNSET
+    if "result_limit" in next_kwargs:
+        raw_limit = next_kwargs.pop("result_limit")
+    elif "limit" in next_kwargs and _can_consume_generic_limit_kwarg(func):
+        raw_limit = next_kwargs.pop("limit")
+    if raw_limit is _RESULT_LIMIT_UNSET:
+        raw_limit = _default_tool_result_limit()
+    return _normalize_tool_result_limit(raw_limit), next_kwargs
+
+
 def _snapshot_runtime_value(value: object) -> object:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
@@ -195,6 +358,13 @@ def _snapshot_runtime_value(value: object) -> object:
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_snapshot_runtime_value(item) for item in value]
     return repr(value)
+
+
+def _snapshot_tool_result(value: object, limit: int | None) -> object:
+    snapshot = _snapshot_runtime_value(value)
+    if limit is None:
+        return snapshot
+    return _truncate_snapshot_json(snapshot, limit)
 
 
 def _snapshot_call_args(args: tuple[object, ...], kwargs: dict[str, object]) -> tuple[list[object], dict[str, object]]:
@@ -260,6 +430,7 @@ def _begin_tool_call(
         args_snapshot=args_snapshot,
         kwargs_snapshot=kwargs_snapshot,
         started_at=perf_counter(),
+        result_limit=_default_tool_result_limit(),
         token=token,
     )
 
@@ -282,7 +453,7 @@ def _finish_tool_call(
         infra_type=scope.spec.infra_type,
         args=scope.args_snapshot,
         kwargs=scope.kwargs_snapshot,
-        result=_snapshot_runtime_value(result),
+        result=_snapshot_tool_result(result, scope.result_limit),
         error=error,
         duration_ms=duration_ms,
     )
@@ -316,7 +487,7 @@ def _tool_hook_payload(
     if exec_cwd is not None:
         payload["cwd"] = str(exec_cwd)
     if result is not None or error:
-        payload["result"] = _snapshot_runtime_value(result)
+        payload["result"] = _snapshot_tool_result(result, scope.result_limit)
         payload["error"] = error
     if duration_ms is not None:
         payload["duration_ms"] = duration_ms
@@ -643,6 +814,7 @@ async def run_async_tool_call(
             _finish_tool_call(scope, error=f"blocked: {reason}")
             raise ToolCallBlockedError(reason)
         args, kwargs = _apply_tool_hook_overrides(before, args, kwargs)
+        scope.result_limit, kwargs = _extract_tool_result_limit(func, kwargs)
         scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args(args, kwargs)
 
         if is_async:
@@ -691,6 +863,7 @@ def run_sync_tool_call(
             _finish_tool_call(scope, error=f"blocked: {reason}")
             raise ToolCallBlockedError(reason)
         args, kwargs = _apply_tool_hook_overrides(before, args, kwargs)
+        scope.result_limit, kwargs = _extract_tool_result_limit(func, kwargs)
         scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args(args, kwargs)
 
         if is_async:
@@ -813,6 +986,7 @@ class Instance(BaseModel):
     notebook_path: str | None = Field(default=None, exclude=True)
     notebook_mode: str = Field(default="session", exclude=True)
     serialize_exec: bool = Field(default=True, exclude=True)
+    tool_result_limit: int | None = Field(default=_DEFAULT_TOOL_RESULT_LIMIT, exclude=True)
     session_id: str | None = Field(default=None, exclude=True)
     exec_hook: ExecHook | None = Field(default=None, exclude=True)
     _shell: InteractiveShell | None = PrivateAttr(default=None)

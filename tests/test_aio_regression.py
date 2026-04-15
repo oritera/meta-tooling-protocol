@@ -25,6 +25,7 @@ from mtp.core.aio import (
     run_sync,
     sync_variant,
 )
+from mtp.infra import reset_context_registry, set_context_registry
 from mtp.infra.registry import (
     DocModel,
     Registry,
@@ -795,7 +796,107 @@ class TestExecSyncConcurrency:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# 10. run_sync — dedicated tests
+# 10. tool result limit snapshots
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestToolResultLimit:
+    @staticmethod
+    def _registry() -> Registry:
+        reg = Registry()
+        reg.register_namespace("demo", None)
+
+        def emit_large_text() -> str:
+            return "x" * 4096
+
+        def repeat(limit: int = 4096) -> str:
+            return "y" * limit
+
+        reg.register_namespace_tool("demo", "emit_large_text", emit_large_text)
+        reg.register_namespace_tool("demo", "repeat", repeat)
+        return reg
+
+    def _exec(
+        self,
+        code: str,
+        *,
+        exec_hook=None,
+        tool_result_limit: int | None = 2048,
+    ):
+        from mtp.runtime.runtime import Instance
+
+        token = set_context_registry(self._registry())
+        try:
+            inst = Instance(
+                exec_hook=exec_hook,
+                tool_result_limit=tool_result_limit,
+            )
+            inst.use("demo")
+            return inst.exec_sync(code=code)
+        finally:
+            reset_context_registry(token)
+
+    def test_default_tool_result_limit_truncates_trace_snapshot_only(self):
+        out = self._exec("result = emit_large_text()")
+
+        assert out.traceback is None
+        assert out.result == "x" * 4096
+        assert len(out.tool_calls) == 1
+        traced = out.tool_calls[0].result
+        assert isinstance(traced, str)
+        assert traced.endswith("...[truncated]")
+        assert len(traced.encode("utf-8")) <= 2048
+
+    def test_generic_limit_alias_controls_snapshot_when_tool_has_no_limit_param(self):
+        out = self._exec("value = emit_large_text(limit=96)\nresult = len(value)")
+
+        assert out.traceback is None
+        assert out.result == 4096
+        traced = out.tool_calls[0].result
+        assert isinstance(traced, str)
+        assert len(traced.encode("utf-8")) <= 96
+
+    def test_declared_limit_parameter_stays_with_tool(self):
+        out = self._exec("result = len(repeat(limit=3000))")
+
+        assert out.traceback is None
+        assert out.result == 3000
+        traced = out.tool_calls[0].result
+        assert isinstance(traced, str)
+        assert len(traced.encode("utf-8")) <= 2048
+
+    def test_result_limit_override_truncates_trace_and_hook_payload(self):
+        hook_payloads: list[dict[str, Any]] = []
+
+        def _hook(event: str, payload: dict[str, Any]):
+            if event == "after_mtp_tool_call":
+                hook_payloads.append(payload)
+            return None
+
+        out = self._exec(
+            "value = emit_large_text(result_limit=128)\nresult = len(value)",
+            exec_hook=_hook,
+        )
+
+        assert out.traceback is None
+        assert out.result == 4096
+        traced = out.tool_calls[0].result
+        assert isinstance(traced, str)
+        assert len(traced.encode("utf-8")) <= 128
+        assert len(hook_payloads) == 1
+        hook_result = hook_payloads[0]["result"]
+        assert isinstance(hook_result, str)
+        assert len(hook_result.encode("utf-8")) <= 128
+
+    def test_result_limit_none_disables_snapshot_truncation(self):
+        out = self._exec("result = emit_large_text(result_limit=None)")
+
+        assert out.traceback is None
+        assert out.result == "x" * 4096
+        assert out.tool_calls[0].result == "x" * 4096
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 11. run_sync — dedicated tests
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestRunSyncBgLoop:
