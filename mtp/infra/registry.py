@@ -450,14 +450,11 @@ class Registry:
 
     def register_cmd(self, name: str, entry: CmdInfra) -> None:
         """Register command infra metadata on an existing namespace."""
-        description = entry.description
-        if not description and entry.tools:
-            description = entry.tools[0].description or f"command: {entry.tools[0].command}"
         self._register_infra_namespace(
             name,
             infra_type="cmd",
             entry=entry,
-            description=description,
+            description=entry.description,
         )
 
     def _register_infra_namespace(

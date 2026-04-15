@@ -499,8 +499,10 @@ def test_call_mcp_registry_path_dispatches_inner_tool_hook(tmp_path: Path) -> No
     assert calls[0][1]["qualified_name"] == f"{namespace}.echo"
     assert calls[0][1]["kwargs"] == {"text": "hello"}
     assert calls[1][0] == "after_mtp_tool_call"
-    assert isinstance(calls[1][1]["result"], ToolCallResult)
-    assert calls[1][1]["result"].content == [{"type": "text", "text": "done"}]
+    assert calls[1][1]["result"] == {
+        "content": [{"type": "text", "text": "done"}],
+        "is_error": False,
+    }
     assert session_runner.last_call.last_call == ("echo", {"text": "rewritten"})
 
 

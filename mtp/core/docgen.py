@@ -571,7 +571,11 @@ def manual_docs(
 
 # ── Internal helpers for combined_docs ────────────────────────────────
 
-def _append_tool_doc(lines: list[str], tool: ToolModel) -> None:
+def _append_tool_doc(lines: list[str], tool: ToolModel, *, summary: bool = False) -> None:
+    if summary:
+        desc = (tool.docmodel.description or "").split("\n")[0].strip()
+        lines.append(f"- {tool.name}: {desc}" if desc else f"- {tool.name}")
+        return
     lines.append(f"### {tool.name}")
     if tool.docmodel.description:
         lines.append(tool.docmodel.description)
@@ -616,6 +620,12 @@ def combined_docs(
     full: bool = False,
     registry_override: Registry | None = None,
 ) -> str:
+    """Generate combined documentation for all registered tools.
+
+    When full=False (default): summary mode — namespace + toolset desc + tool name:one-line.
+    When full=True: complete signatures, docstrings, and runtime prompt.
+    """
+    summary = not full
     resolved_registry = _ensure_registry_loaded(infra, registry_override)
     lines: list[str] = []
 
@@ -668,14 +678,18 @@ def combined_docs(
                     lines.append(ts.docmodel.description)
                 lines.append("")
                 for t in sorted(ts_tools, key=lambda item: item.name):
-                    _append_tool_doc(lines, t)
+                    _append_tool_doc(lines, t, summary=summary)
+                if summary:
+                    lines.append("")
 
             ns_tools = list(mtp_ns.tools.values())
             if tool is not None:
                 ns_tools = [t for t in ns_tools if _tool_filter_match(tool, t)]
             if ns_tools:
                 for tool_item in sorted(ns_tools, key=lambda item: item.name):
-                    _append_tool_doc(lines, tool_item)
+                    _append_tool_doc(lines, tool_item, summary=summary)
+                if summary:
+                    lines.append("")
 
             if not all_mtp_tools and tool is None:
                 lines.append("No builtin tools registered.")
@@ -741,8 +755,9 @@ def combined_docs(
 
     for name, entry_type, desc, tools in sorted(entries, key=lambda item: item[0]):
         lines.append(f"## {name}")
-        lines.append(f"type: {entry_type}")
-        lines.append(f"import: from mtp.tools import {name}")
+        if not summary:
+            lines.append(f"type: {entry_type}")
+            lines.append(f"import: from mtp.tools import {name}")
         if desc:
             lines.append(desc)
         lines.append("")
@@ -750,7 +765,14 @@ def combined_docs(
             lines.append("No tools discovered.")
             lines.append("")
             continue
-        if any(tool_item.toolset for tool_item in tools):
+
+        if summary:
+            # Summary mode: just tool name + first line of description
+            for tool_item in sorted(tools, key=lambda item: item.name):
+                first_line = (tool_item.description or "").split("\n")[0].strip()
+                lines.append(f"- {tool_item.name}: {first_line}" if first_line else f"- {tool_item.name}")
+            lines.append("")
+        elif any(tool_item.toolset for tool_item in tools):
             toolsets: dict[str, list[InfraToolDoc]] = {}
             for tool_item in tools:
                 toolsets.setdefault(tool_item.toolset or "default", []).append(tool_item)

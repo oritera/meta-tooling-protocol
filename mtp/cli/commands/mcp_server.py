@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from intent_config.paths import AIDE_WORKSPACE_DIRNAME
 
 from mtp.adapters import MCPAdapter
 from ..shared import console, fail, resolve_infra_path
@@ -19,8 +20,8 @@ def _activate_workspace(workspace: Path) -> None:
     try:
         from intent_claw.tools.context import WorkspaceContext
         ws = workspace.expanduser().resolve()
-        # For .intent workspaces, project_root is the parent
-        project_root = ws.parent if ws.name == ".intent" else None
+        # For .aide workspaces, project_root is the parent
+        project_root = ws.parent if ws.name == AIDE_WORKSPACE_DIRNAME else None
         ctx = WorkspaceContext(workspace=ws, project_root=project_root)
         ctx.apply()
     except ImportError:

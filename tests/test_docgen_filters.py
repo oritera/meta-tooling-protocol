@@ -47,7 +47,7 @@ class DocgenFilterTests(unittest.TestCase):
         content = help_doc(toolset="docgogo", infra=infra)
         self.assertIn("# infra", content)
         self.assertIn("## docgogo", content)
-        self.assertIn("#### docgogo", content)
+        self.assertIn("- docgogo: Gogo scanner", content)
         self.assertNotIn("doccurl", content)
         self.assertNotIn("docmcp", content)
         self.assertNotIn("# mtp", content)
@@ -92,10 +92,8 @@ class DocgenFilterTests(unittest.TestCase):
             registry_override=registry,
         )
 
-        self.assertIn("### add", content)
-        self.assertIn("Add two numbers.", content)
-        self.assertNotIn("### multiply", content)
-        self.assertNotIn("Multiply two numbers.", content)
+        self.assertIn("- add: Add two numbers.", content)
+        self.assertNotIn("- multiply: Multiply two numbers.", content)
 
     def test_help_doc_manual_namespace_uses_custom_registry_for_children(self) -> None:
         registry = Registry()
