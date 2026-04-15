@@ -1,11 +1,11 @@
 # MTP Runtime - AI Usage Guide
 
-MTP exposes `python_exec` as the primary tool for AI agents to execute Python code and access registered infra tools.
+MTP exposes `new_instance` and `python_exec` as the primary runtime tools for AI agents.
 
 ## Core Features
 
-### 1. In-Memory Persistent Runtime
-The Python runtime instance stays resident in memory. **Execution results persist across calls** - variables, objects, and state from one execution are available in the next, as long as the instance remains alive.
+### 1. Explicit Runtime Instances
+Create a runtime explicitly with `new_instance()` and pass the returned `instance_id` to `python_exec`. Execution results persist across calls for the same `instance_id`.
 
 ### 2. Cross-Instance Shared Heap
 The global heap enables **data sharing across different runtime instances**. Use `heap_set`/`heap_get` to share state between independent executions.
@@ -20,7 +20,8 @@ Execute Python code in a persistent runtime context. The last expression value i
 
 **Signature:**
 ```python
-python_exec(code: str, notebook_path: Optional[str] = None) -> BlockingOutput
+new_instance(notebook_path: Optional[str] = None) -> str
+python_exec(code: str, instance_id: str, notebook_path: Optional[str] = None) -> BlockingOutput
 ```
 
 **Returning data:**
@@ -40,23 +41,27 @@ print("processing...")
 {"answer": 42}           # stdout="processing...\n", result={"answer": 42}
 ```
 
-**Persistent context** - variables remain in memory across calls:
+**Persistent context** - variables remain in memory across calls for the same instance:
 ```python
-python_exec(code="counter = 1")
-python_exec(code="counter += 1\ncounter")  # result=2
+instance_id = new_instance()
 
-python_exec(code="data = {'items': []}")
-python_exec(code="data['items'].append('first')")
-python_exec(code="data['items'].append('second')\ndata")
+python_exec(code="counter = 1", instance_id=instance_id)
+python_exec(code="counter += 1\ncounter", instance_id=instance_id)  # result=2
+
+python_exec(code="data = {'items': []}", instance_id=instance_id)
+python_exec(code="data['items'].append('first')", instance_id=instance_id)
+python_exec(code="data['items'].append('second')\ndata", instance_id=instance_id)
 # result={'items': ['first', 'second']}
 ```
 
 **Access Infra Tools:**
 ```python
+instance_id = new_instance()
+
 python_exec(code='''
 from mtp.tools import mytools
 mytools.math.add(a=1, b=2)
-''')
+''', instance_id=instance_id)
 ```
 
 ## Infra Tools
@@ -152,6 +157,7 @@ Persist execution outputs to a Jupyter notebook:
 ```python
 python_exec(
     code="import matplotlib.pyplot as plt\nplt.plot([1,2,3])\n'chart created'",
+    instance_id=instance_id,
     notebook_path="output.ipynb"
 )
 ```
@@ -163,23 +169,25 @@ python_exec(
 In MCP, you can call `python_exec` multiple times to process the same object across requests. The runtime instance stays alive, preserving all state:
 
 ```python
+instance_id = new_instance()
+
 # Request 1: Initialize data structure
 python_exec(code='''
 import pandas as pd
 df = pd.DataFrame({'name': ['Alice', 'Bob'], 'age': [25, 30]})
 f"Created DataFrame with {len(df)} rows"
-''')
+''', instance_id=instance_id)
 
 # Request 2: Process the same DataFrame (still in memory)
 python_exec(code='''
 df['age_group'] = df['age'].apply(lambda x: 'young' if x < 30 else 'adult')
 df.to_dict()
-''')
+''', instance_id=instance_id)
 
 # Request 3: Continue working with the same object
 python_exec(code='''
 df.groupby('age_group').size().to_dict()
-''')
+''', instance_id=instance_id)
 ```
 
 **Key benefit**: Complex objects (DataFrames, ML models, database connections) remain in memory across multiple MCP tool calls, avoiding expensive re-initialization.
@@ -189,13 +197,15 @@ df.groupby('age_group').size().to_dict()
 With pydantic-ai, agents can directly share the entire Python context, enabling deep integration:
 
 ```python
+instance_id = new_instance()
+
 # Agent can maintain long-lived objects across its entire lifecycle
 python_exec(code='''
 # Initialize expensive resources once
 import torch
 model = torch.load('model.pt')
 cache = {}
-''')
+''', instance_id=instance_id)
 
 # Agent makes multiple calls, all sharing the same context
 python_exec(code='''
@@ -206,7 +216,7 @@ else:
     prediction = model.predict(input_data)
     cache[input_key] = prediction
     prediction
-''')
+''', instance_id=instance_id)
 ```
 
 **Key benefit**: Agents can maintain stateful workflows, reuse expensive resources, and build up context over multiple interactions without serialization overhead.

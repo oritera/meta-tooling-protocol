@@ -1,8 +1,8 @@
 """
 MTP core runtime and doc helpers.
 
-python_exec is a persistent stateful Python runtime. Your session has MEMORY:
-- Variables, objects, and imports persist across all python_exec calls.
+Create a runtime with new_instance(), then use python_exec(instance_id=...) against that explicit instance. Your session has MEMORY:
+- Variables, objects, and imports persist across python_exec calls for the same instance_id.
 - The heap (heap["key"]) is shared working memory accessible everywhere.
 - The last expression value is automatically returned to the caller.
 - Use notebook_path to persist outputs to an .ipynb file.
@@ -13,24 +13,28 @@ How to read this doc (for AI):
 - `mtp` contains optional runtime tools (toolsets + builtin tools) when enabled.
 - `infra` lists registered external tools (cmd/python/mcp/sdk) by infra name.
 - Use the tool names exactly as listed in each section.
-- For python execution, call mtp.runtime.python_exec (MCP) or POST /mtp/python_exec (API).
+- For python execution, first call new_instance(), then call mtp.runtime.python_exec (MCP) or POST /mtp/python_exec (API) with that instance_id.
 - For infra tools, import from `mtp.tools` and pass arguments via keyword args.
 - By default, imports resolve from ~/.mtp/infra.yaml; set MTP_INFRA to use a local infra.yaml.
 - Use Instance.use("mtp", toolsets=["builtin"]) to register builtin tools (read, write, edit, shell, etc.).
 - Use Instance.use("mtp", toolsets=["runtime"]) to register runtime tools (python_exec, heap_*, etc.).
 - Progressive discovery: use `help(tool_name)` to see detailed docs, `dir(tool_name)` to list methods.
 
-python_exec is the only external tool exposed by MTP.
+new_instance and python_exec are the primary external runtime tools exposed by MTP.
 All infra tools are executed by running Python code through python_exec.
+
+### new_instance
+Create a new runtime instance and return its instance_id.
 
 ### python_exec
 Execute Python code and return stdout/stderr/result.
 
 #### Example
 
+instance_id = new_instance()
 code = "x = 1\nx + 1"
 ```python
-def exec(self, code: 'str', notebook_path: 'Optional[str]' = None) -> 'BlockingOutput'
+def exec(self, code: 'str', instance_id: 'str', notebook_path: 'Optional[str]' = None) -> 'BlockingOutput'
 ```
 
 Infra examples (all executed via python_exec; code runs inside python_exec):
@@ -83,10 +87,8 @@ Examples:
     out = inst.exec(code="x = 1\nx + 1")
     print(out.result)  # 2
 
-    # Persistent context across calls
-    inst.exec(code="counter = 1")
-    out = inst.exec(code="counter += 1\ncounter")
-    print(out.result)  # 2
+    # Explicit runtime ids for remote execution
+    instance_id = new_instance()
 
     # Shared heap helpers
     from mtp.runtime import heap_set, heap_get
@@ -151,7 +153,7 @@ __all__ = [
 
 
 def mcp_api_doc() -> str:
-    return "Execute Python in a persistent stateful runtime. Variables and imports survive across calls. Use `from mtp.tools import <tool>` for registered tools. The last expression value is returned."
+    return "Create a runtime with `new_instance`, then execute Python in that persistent stateful runtime via `python_exec(instance_id=...)`. Variables and imports survive across calls for the same instance."
 
 
 def mtp_doc() -> str:
@@ -181,7 +183,12 @@ def infra_doc(
     infra_path: Path | None = None,
     registry: Registry | None = None,
 ) -> str:
-    infra_mgr = load_infra(infra_path if infra_path else None)
+    # When an explicit registry is provided, the caller owns the tool set —
+    # do NOT load the global ~/.mtp/infra.yaml which would pollute it.
+    if registry is not None:
+        infra_mgr = load_infra(infra_path) if infra_path else None
+    else:
+        infra_mgr = load_infra(infra_path if infra_path else None)
     resolved = registry or _doc_registry
 
     if namespace is not None:

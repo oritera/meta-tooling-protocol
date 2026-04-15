@@ -355,16 +355,21 @@ mtp api --host 0.0.0.0 --port 8080 --path /mtp/v1
 
 | 端点 | 方法 | 描述 |
 |------|------|------|
+| `{path}/instances` | POST | 创建显式运行时实例 |
+| `{path}/instances/{instance_id}` | DELETE | 关闭运行时实例 |
 | `{path}/python_exec` | POST | 执行 Python 代码 |
 
 **请求示例：**
 
 ```bash
+curl -X POST http://localhost:8000/mtp/instances
+
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
   -d '{
     "code": "1 + 1",
-    "timeout": 30
+    "timeout": 30,
+    "instance_id": "inst_123"
   }'
 ```
 
@@ -574,7 +579,9 @@ mtp list
 mtp api --host 0.0.0.0 --port 8000
 
 # 在另一个终端测试
+curl -X POST http://localhost:8000/mtp/instances
+
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
-  -d '{"code": "from mtp.runtime import heap_keys\nheap_keys()"}'
+  -d '{"code": "from mtp.runtime import heap_keys\nheap_keys()", "instance_id": "inst_123"}'
 ```

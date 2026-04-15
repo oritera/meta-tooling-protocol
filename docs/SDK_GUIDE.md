@@ -109,10 +109,10 @@ from mtp.runtime import Instance, new_instance, ensure_instance
 # 方式 1: 直接创建
 inst = Instance()
 
-# 方式 2: 使用工厂函数
-inst = new_instance()
+# 方式 2: 创建并注册一个显式实例 id
+instance_id = new_instance()
 
-# 方式 3: 确保有实例（如果已存在则复用）
+# 方式 3: 在已绑定上下文中获取当前实例
 inst = ensure_instance()
 ```
 
@@ -135,8 +135,8 @@ set_instance(my_instance)
 # 清除当前实例引用
 clear_instance()
 
-# 关闭并释放实例资源
-close_instance()
+# 按 id 关闭并释放实例资源
+close_instance(instance_id)
 ```
 
 ### 注册内置函数
@@ -380,14 +380,18 @@ if __name__ == "__main__":
 
 **API 端点：**
 
+- `POST /mtp/instances` - 创建显式运行时实例
+- `DELETE /mtp/instances/{instance_id}` - 关闭运行时实例
 - `POST /mtp/python_exec` - 执行 Python 代码
 
 **请求示例：**
 
 ```bash
+curl -X POST http://localhost:8000/mtp/instances
+
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
-  -d '{"code": "1 + 1", "timeout": 30}'
+  -d '{"code": "1 + 1", "timeout": 30, "instance_id": "inst_123"}'
 ```
 
 ### MCP 服务器
@@ -509,9 +513,9 @@ asyncio.run(main())
 | `get_instance()` | 获取当前实例 |
 | `set_instance(inst)` | 设置当前实例 |
 | `clear_instance()` | 清除实例引用 |
-| `ensure_instance()` | 确保有实例存在 |
-| `new_instance()` | 创建新实例 |
-| `close_instance()` | 关闭并释放实例 |
+| `ensure_instance()` | 获取当前绑定实例，不再隐式创建 |
+| `new_instance()` | 创建并返回显式实例 id |
+| `close_instance()` | 按实例 id 关闭并释放实例 |
 
 ### 堆操作函数
 

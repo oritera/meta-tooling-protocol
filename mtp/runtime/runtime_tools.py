@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from mtp.core.docgen import namespace, tool, toolset
+from mtp.infra import get_registry
 from .io import BlockingOutput
 from .runtime import (
     ensure_instance,
@@ -20,10 +21,11 @@ from .runtime import (
     heap_release,
     heap_lock,
     heap_try_lock,
-    get_instance,
-    new_instance,
+    get_registered_instance,
+    register_instance,
     close_instance,
     get_global_heap,
+    Instance,
 )
 from mtp.core.utils import exec_code
 
@@ -48,11 +50,12 @@ class RuntimeTools:
         Examples:
             code = "x = 1\\nresult = x + 1"
         """
+        active_instance = get_registered_instance(instance_id) if instance_id else ensure_instance()
         return await exec_code(
             code=code,
-            instance=None,
+            instance=active_instance,
             notebook_path=notebook_path,
-            use_context=True,
+            use_context=False,
             set_notebook=True,
         )
 
@@ -129,40 +132,29 @@ class RuntimeTools:
         return heap_release(key)
 
     @tool()
-    def get_instance(self):
-        """Get the current runtime instance for this context.
-
-        Examples:
-            result = get_instance()
-        """
-        return get_instance()
-
-    @tool()
-    def ensure_instance(self):
-        """Ensure and return a runtime instance for this context.
-
-        Examples:
-            result = ensure_instance()
-        """
-        return ensure_instance()
-
-    @tool()
-    def new_instance(self):
-        """Create and return a new runtime instance.
+    def new_instance(self, notebook_path: Optional[str] = None) -> str:
+        """Create a new runtime instance and return its instance id.
 
         Examples:
             result = new_instance()
         """
-        return new_instance()
+        registry = get_registry()
+        instance = Instance(notebook_path=notebook_path)
+        for ns_name in registry.list_namespaces():
+            try:
+                instance.use(ns_name)
+            except Exception:
+                pass
+        return register_instance(instance, bind=True)
 
     @tool()
-    def close_instance(self) -> None:
-        """Close the current runtime instance and release locks.
+    def close_instance(self, instance_id: Optional[str] = None) -> bool:
+        """Close a runtime instance and release any held locks.
 
         Examples:
             close_instance()
         """
-        return close_instance()
+        return close_instance(instance_id)
 
     @tool()
     def get_global_heap(self) -> dict[str, Any]:

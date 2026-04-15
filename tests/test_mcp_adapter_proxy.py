@@ -90,6 +90,26 @@ class FakeManagedPlaywrightSession:
 
 
 class McpAdapterProxyTests(TestCase):
+    def test_runtime_tools_require_explicit_instance_lifecycle(self) -> None:
+        server = DummyServer()
+        mtp = MCPAdapter(aggregate=False, registry=Registry())
+        mtp._register_tools(server)
+
+        self.assertEqual(set(server.tools), {"new_instance", "close_instance", "python_exec"})
+
+        instance_id = asyncio.run(server.tools["new_instance"]())
+        result = asyncio.run(
+            server.tools["python_exec"](
+                code="value = 21\nresult = value * 2",
+                instance_id=instance_id,
+            )
+        )
+        closed = asyncio.run(server.tools["close_instance"](instance_id=instance_id))
+
+        self.assertIsInstance(instance_id, str)
+        self.assertEqual(result.result, 42)
+        self.assertTrue(closed)
+
     def test_aggregate_single_infra_path_resolves_relative_python_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

@@ -5,6 +5,7 @@ Runtime primitives for MTP.
 from __future__ import annotations
 
 import asyncio
+import ast
 import contextlib
 import dataclasses
 import inspect
@@ -14,7 +15,6 @@ import shlex
 import subprocess
 import sys
 import threading
-from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from collections.abc import Awaitable, Callable
 from time import perf_counter
@@ -31,9 +31,12 @@ from .io import BlockingOutput, ToolCallTrace, Traceback
 
 __all__ = [
     "Instance",
+    "InstanceBusyError",
     "ToolCallBlockedError",
     "ToolCallSpec",
     "get_instance",
+    "get_registered_instance",
+    "register_instance",
     "set_instance",
     "reset_instance",
     "clear_instance",
@@ -61,6 +64,8 @@ NotebookData: TypeAlias = dict[str, object]
 ExecHookPayload: TypeAlias = dict[str, object]
 ExecHookResult: TypeAlias = dict[str, object] | None
 ExecHook: TypeAlias = Callable[[str, ExecHookPayload], ExecHookResult | Awaitable[ExecHookResult]]
+ThreadLock: TypeAlias = type(threading.Lock())
+ThreadRLock: TypeAlias = type(threading.RLock())
 T = TypeVar("T")
 
 
@@ -69,12 +74,17 @@ _current_exec_cwd: ContextVar[str | None] = ContextVar("mtp_exec_cwd", default=N
 _tool_trace_buffer: ContextVar[list[ToolCallTrace] | None] = ContextVar("mtp_tool_trace_buffer", default=None)
 _tool_call_stack: ContextVar[tuple[str, ...]] = ContextVar("mtp_tool_call_stack", default=())
 _global_heap: dict[str, HeapValue] = {}
-_heap_locks: dict[str, threading.Lock] = {}
-_async_shell_lock = asyncio.Lock()
+_heap_locks: dict[str, ThreadLock] = {}
+_registered_instances: dict[str, "Instance"] = {}
+_instance_registry_lock: ThreadRLock = threading.RLock()
 
 
 class ToolCallBlockedError(RuntimeError):
     """Raised when a before_mtp_tool_call hook blocks a tool invocation."""
+
+
+class InstanceBusyError(RuntimeError):
+    """Raised when code execution is attempted on a busy runtime instance."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -116,7 +126,7 @@ class _ToolCallScope:
     token: Token
 
 
-def _lock_for(key: str) -> threading.Lock:
+def _lock_for(key: str) -> ThreadLock:
     inst = _current_instance.get()
     locks = inst._locks if inst is not None else _heap_locks
     if key not in locks:
@@ -192,6 +202,31 @@ def _snapshot_call_args(args: tuple[object, ...], kwargs: dict[str, object]) -> 
         [_snapshot_runtime_value(item) for item in args],
         {key: _snapshot_runtime_value(value) for key, value in kwargs.items()},
     )
+
+
+def _code_assigns_name(code: str, target_name: str) -> bool:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+
+    def _matches(target: ast.AST) -> bool:
+        if isinstance(target, ast.Name):
+            return target.id == target_name
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return any(_matches(item) for item in target.elts)
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(_matches(target) for target in node.targets):
+            return True
+        if isinstance(node, ast.AnnAssign) and _matches(node.target):
+            return True
+        if isinstance(node, ast.AugAssign) and _matches(node.target):
+            return True
+        if isinstance(node, ast.NamedExpr) and _matches(node.target):
+            return True
+    return False
 
 
 def _begin_tool_trace() -> tuple[Token, Token]:
@@ -707,19 +742,6 @@ def reset_exec_cwd(token: Token) -> None:
     _current_exec_cwd.reset(token)
 
 
-@contextmanager
-def _push_cwd(path: Path | None):
-    if path is None:
-        yield
-        return
-    previous = Path.cwd()
-    os.chdir(path)
-    try:
-        yield
-    finally:
-        os.chdir(previous)
-
-
 @overload
 def heap_get(key: str, default: None = None, lock: bool = False) -> HeapValue | None:
     ...
@@ -797,9 +819,10 @@ class Instance(BaseModel):
     _notebook: NotebookNode | None = PrivateAttr(default=None)
     _held_locks: set[str] = PrivateAttr(default_factory=set)
     _user_ns: dict[str, object] = PrivateAttr(default_factory=dict)
-    _locks: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
+    _locks: dict[str, ThreadLock] = PrivateAttr(default_factory=dict)
     _exec_cwd_override: Path | None = PrivateAttr(default=None)
-    _exec_lock: object = PrivateAttr(default=None)
+    _exec_lock: ThreadLock | None = PrivateAttr(default=None)
+    _instance_id: str | None = PrivateAttr(default=None)
 
     def __init__(self, **data: object) -> None:
         super().__init__(**data)
@@ -810,13 +833,12 @@ class Instance(BaseModel):
         if cwd not in sys.path:
             sys.path.insert(0, cwd)
         if self._shell is None:
-            self._shell = InteractiveShell.instance()
+            self._shell = InteractiveShell()
         # Enable autoawait so `await` works inside cells
         self._shell.autoawait = True
         self._user_ns = dict(self._shell.user_ns)
         if self._exec_lock is None:
-            import asyncio
-            self._exec_lock = asyncio.Lock()
+            self._exec_lock = threading.Lock()
         if self.notebook_path:
             self._load_notebook()
 
@@ -1064,8 +1086,24 @@ class Instance(BaseModel):
                 code = code_override
 
         trace_tokens = _begin_tool_trace()
+        exec_lock = self._exec_lock
+        if exec_lock is None:
+            exec_lock = threading.Lock()
+            self._exec_lock = exec_lock
+        if not exec_lock.acquire(blocking=False):
+            error = InstanceBusyError(
+                "Runtime instance is busy; create another instance or wait for the current execution to finish.",
+            )
+            return BlockingOutput(
+                stdout="",
+                stderr=str(error),
+                result=None,
+                tool_calls=_end_tool_trace(trace_tokens),
+                traceback=Traceback.from_exception(error),
+            )
+
         token = _current_instance.set(self)
-        shell = self._shell or InteractiveShell.instance()
+        shell = self._shell or InteractiveShell()
 
         # Inject heap and builtins into private namespace
         self._user_ns["heap"] = self.heap
@@ -1081,32 +1119,34 @@ class Instance(BaseModel):
         error: BaseException | None = None
         exec_cwd = get_exec_cwd()
         try:
-            async with _async_shell_lock:
-                saved_ns = shell.user_ns
-                exec_cwd = self._exec_cwd_override or get_exec_cwd()
-                exec_cwd_str = str(exec_cwd) if exec_cwd is not None else None
-                shell.user_ns = self._user_ns
-                try:
-                    # Run cell in a worker thread so that sync tools called from
-                    # within the cell can safely use run_sync() → bg_loop without
-                    # deadlocking (bg_loop is free while we await to_thread here).
-                    exec_result, captured = await asyncio.to_thread(
-                        self._run_cell_in_thread, shell, code, exec_cwd_str
-                    )
-                    error = exec_result.error_in_exec or exec_result.error_before_exec if exec_result else None
-                    stdout_text = captured.stdout if captured else ""
-                    stderr_text = captured.stderr if captured else ""
-                except Exception as exc:
-                    error = exc
-                    exec_result = None
-                    captured = None
-                finally:
-                    shell.user_ns = saved_ns
+            saved_ns = shell.user_ns
+            exec_cwd = self._exec_cwd_override or get_exec_cwd()
+            exec_cwd_str = str(exec_cwd) if exec_cwd is not None else None
+            shell.user_ns = self._user_ns
+            try:
+                # Run cell in a worker thread so that sync tools called from
+                # within the cell can safely use run_sync() -> bg_loop without
+                # deadlocking (bg_loop is free while we await to_thread here).
+                exec_result, captured = await asyncio.to_thread(
+                    self._run_cell_in_thread, shell, code, exec_cwd_str
+                )
+                error = exec_result.error_in_exec or exec_result.error_before_exec if exec_result else None
+                stdout_text = captured.stdout if captured else ""
+                stderr_text = captured.stderr if captured else ""
+            except Exception as exc:
+                error = exc
+                exec_result = None
+                captured = None
+            finally:
+                shell.user_ns = saved_ns
         finally:
             _current_instance.reset(token)
+            exec_lock.release()
 
         # Last expression value (IPython semantics)
         result_value = exec_result.result if exec_result is not None else None
+        if result_value is None and _code_assigns_name(code, "result"):
+            result_value = self._user_ns.get("result")
         tb = Traceback.from_exception(error) if error is not None else None
 
         if self.notebook_path:
@@ -1162,8 +1202,7 @@ class Instance(BaseModel):
                     sys.path.insert(0, exec_cwd_str)
                     added_sys_path = True
 
-            exec_cwd = Path(exec_cwd_str) if exec_cwd_str else None
-            with _push_cwd(exec_cwd), capture_output() as captured:
+            with capture_output() as captured:
                 # Create a temporary event loop for IPython's async cell runner.
                 # run_sync() calls from tools will submit to bg_loop (different
                 # thread) — no deadlock.
@@ -1200,10 +1239,8 @@ class Instance(BaseModel):
     ) -> BlockingOutput:
         """Sync compatibility wrapper for exec().
 
-        Always routes through the shared background loop so that the
-        module-level ``_async_shell_lock`` (an ``asyncio.Lock``) is
-        never used across different event loops — which would deadlock
-        under concurrent calls.
+        Always routes through the shared background loop so concurrent
+        callers from different threads share the same scheduling path.
         """
         from mtp.core.aio import run_sync
         return run_sync(self.exec(code=code, builtins=builtins))
@@ -1231,25 +1268,67 @@ def get_global_heap() -> dict[str, HeapValue]:
     return _global_heap
 
 
-def ensure_instance(instance: Instance | None = None) -> Instance:
-    if instance is not None:
+def register_instance(
+    instance: Instance,
+    *,
+    instance_id: str | None = None,
+    bind: bool = False,
+) -> str:
+    resolved_id = instance_id or instance._instance_id or uuid4().hex
+    with _instance_registry_lock:
+        _registered_instances[resolved_id] = instance
+    instance._instance_id = resolved_id
+    if bind:
         set_instance(instance)
-        return instance
-    current = get_instance()
-    if current is None:
-        current = Instance()
-        set_instance(current)
-    return current
+    return resolved_id
 
 
-def new_instance() -> Instance:
-    instance = Instance()
-    set_instance(instance)
+def get_registered_instance(instance_id: str, *, bind: bool = False) -> Instance:
+    with _instance_registry_lock:
+        instance = _registered_instances.get(instance_id)
+    if instance is None:
+        raise KeyError(f"Runtime instance '{instance_id}' not found")
+    if bind:
+        set_instance(instance)
     return instance
 
 
-def close_instance() -> None:
+def ensure_instance(instance: Instance | None = None) -> Instance:
+    if instance is not None:
+        return instance
     current = get_instance()
-    if current is not None:
-        current.release_locks()
-    clear_instance()
+    if current is None:
+        raise RuntimeError(
+            "No active runtime instance. Create one with new_instance() or bind one with set_instance().",
+        )
+    return current
+
+
+def new_instance() -> str:
+    instance = Instance()
+    return register_instance(instance, bind=True)
+
+
+def close_instance(instance_id: str | None = None) -> bool:
+    current = get_instance()
+    target: Instance | None = None
+
+    if instance_id is not None:
+        with _instance_registry_lock:
+            target = _registered_instances.pop(instance_id, None)
+    else:
+        target = current
+        if target is not None and target._instance_id is not None:
+            with _instance_registry_lock:
+                _registered_instances.pop(target._instance_id, None)
+
+    if target is None:
+        if instance_id is None:
+            clear_instance()
+        return False
+
+    target.release_locks()
+    target._instance_id = None
+    if current is target:
+        clear_instance()
+    return True

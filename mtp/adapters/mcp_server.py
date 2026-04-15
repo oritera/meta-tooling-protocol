@@ -14,7 +14,16 @@ from mtp.core.session_manager import SessionManager
 from mtp.infra import get_registry
 from mtp.infra.models import InfraManager, McpInfra, load_infra
 from mtp.infra.registry import Registry
-from mtp.runtime import BlockingInput, BlockingOutput, Instance, reset_instance, set_instance
+from mtp.runtime import (
+    BlockingInput,
+    BlockingOutput,
+    Instance,
+    close_instance as close_runtime_instance,
+    get_registered_instance,
+    register_instance,
+    reset_instance,
+    set_instance,
+)
 from mtp.runtime.runtime import ToolCallSpec, run_async_tool_call
 from mtp.core.utils import exec_blocking_with_instance
 from mtp.core.loader import load_all
@@ -40,7 +49,8 @@ class MCPAdapter:
         infra_path: Path | None = None,
         registry: Registry | None = None,
     ) -> None:
-        self._instance = instance or Instance()
+        self._context_instance = instance or Instance()
+        self._seed_instance = instance
         self._name = name
         self._aggregate = aggregate
         self._namespace = namespace
@@ -115,6 +125,20 @@ class MCPAdapter:
         except AttributeError as exc:
             raise RuntimeError("MCP server does not support run()") from exc
 
+    def _create_instance(self, *, notebook_path: str | None = None) -> Instance:
+        instance = self._seed_instance
+        self._seed_instance = None
+        if instance is None:
+            instance = Instance(notebook_path=notebook_path)
+        elif notebook_path:
+            instance.set_notebook_path(notebook_path)
+        for ns_name in self._registry.list_namespaces():
+            try:
+                instance.use(ns_name)
+            except Exception:
+                pass
+        return instance
+
     def _register_tools(self, server) -> None:
         try:
             tool = server.tool
@@ -123,10 +147,28 @@ class MCPAdapter:
         descriptions = tool_descriptions(registry=self._registry)
         registered: set[str] = set()
 
-        async def python_exec(code: str, notebook_path: str | None = None, timeout: int | None = None) -> BlockingOutput:
-            request = BlockingInput(code=code, notebook_path=notebook_path)
-            return await exec_blocking_with_instance(request, self._instance, set_notebook=True)
+        async def new_instance(notebook_path: str | None = None) -> str:
+            instance = self._create_instance(notebook_path=notebook_path)
+            return register_instance(instance)
 
+        async def close_instance(instance_id: str) -> bool:
+            return close_runtime_instance(instance_id)
+
+        async def python_exec(
+            code: str,
+            instance_id: str,
+            notebook_path: str | None = None,
+            timeout: int | None = None,
+        ) -> BlockingOutput:
+            _ = timeout
+            instance = get_registered_instance(instance_id)
+            request = BlockingInput(code=code, notebook_path=notebook_path, instance_id=instance_id)
+            return await exec_blocking_with_instance(request, instance, set_notebook=True)
+
+        tool(name="new_instance", description=descriptions["new_instance"])(new_instance)
+        registered.add("new_instance")
+        tool(name="close_instance", description=descriptions["close_instance"])(close_instance)
+        registered.add("close_instance")
         tool(name="python_exec", description=descriptions["python_exec"])(python_exec)
         registered.add("python_exec")
         if self._aggregate:
@@ -142,7 +184,7 @@ class MCPAdapter:
         if inspect.iscoroutinefunction(func):
             @wraps(func)
             async def _async(*args: object, **kwargs: object) -> object:
-                token = set_instance(self._instance)
+                token = set_instance(self._context_instance)
                 try:
                     return await func(*args, **kwargs)
                 finally:
@@ -152,7 +194,7 @@ class MCPAdapter:
 
         @wraps(func)
         def _sync(*args: object, **kwargs: object) -> object:
-            token = set_instance(self._instance)
+            token = set_instance(self._context_instance)
             try:
                 return func(*args, **kwargs)
             finally:

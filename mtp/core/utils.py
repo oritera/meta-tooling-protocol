@@ -31,7 +31,9 @@ __all__ = [
 def resolve_instance(instance: Optional[Instance], *, use_context: bool) -> Instance:
     if use_context:
         return ensure_instance(instance)
-    return instance or Instance()
+    if instance is None:
+        raise RuntimeError("Explicit runtime instance is required when use_context=False.")
+    return instance
 
 
 async def exec_blocking(
@@ -65,9 +67,8 @@ def exec_blocking_sync(
 ) -> BlockingOutput:
     """Sync compatibility wrapper for exec_blocking().
 
-    Routes through the shared background loop so that the
-    ``asyncio.Lock`` inside ``Instance.exec()`` is never used across
-    different event loops.
+    Routes through the shared background loop so concurrent sync callers
+    follow the same scheduling path as async callers.
     """
     from mtp.core.aio import run_sync
     return run_sync(exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook))

@@ -29,7 +29,7 @@ class BlockingInput(BaseModel):
                     "code": "result = {'ok': True}",
                     "timeout": 30,
                     "notebook_path": None,
-                    "instance_id": "default",
+                    "instance_id": "inst_123",
                 }
             ]
         }
@@ -43,7 +43,7 @@ class BlockingInput(BaseModel):
     )
     instance_id: Optional[str] = Field(
         None,
-        description="Instance id (defaults to 'default' when omitted)",
+        description="Explicit runtime instance id returned by new_instance()",
     )
 
     def __repr__(self) -> str:

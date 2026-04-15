@@ -14,6 +14,8 @@ __all__ = [
 
 def tool_descriptions(*, registry: "Registry | None" = None) -> dict[str, str]:
     return {
+        "new_instance": "Create a new runtime instance and return its instance_id.",
+        "close_instance": "Close a runtime instance and release any held locks.",
         "python_exec": exec_description(registry=registry),
     }
 

@@ -683,29 +683,28 @@ class TestExecSyncRegression:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-#  9. exec_sync concurrent threads — _async_shell_lock safety
+#  9. exec_sync / exec concurrency
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestExecSyncConcurrency:
-    """exec_sync uses run_sync to ensure all calls share the same
-    event loop.  This avoids the asyncio.Lock cross-loop deadlock that
-    occurred when multiple threads each called asyncio.run().
-    """
+    """Concurrent exec calls do not deadlock and same-instance overlap fails fast."""
 
     def test_concurrent_exec_sync_from_threads(self):
-        """Multiple threads calling exec_sync must not deadlock."""
+        """Concurrent exec_sync calls on the same instance should fail fast when busy."""
         from mtp.runtime.runtime import Instance
 
         inst = Instance()
-        results: list[int] = []
+        outputs = []
         errors: list[Exception] = []
         lock = threading.Lock()
+        barrier = threading.Barrier(5)
 
         def _worker(n: int):
             try:
-                out = inst.exec_sync(code=f"result = {n} * 2")
+                barrier.wait(timeout=5)
+                out = inst.exec_sync(code=f"import time; time.sleep(0.2); result = {n} * 2")
                 with lock:
-                    results.append(out.result)
+                    outputs.append(out)
             except Exception as e:
                 with lock:
                     errors.append(e)
@@ -717,7 +716,47 @@ class TestExecSyncConcurrency:
             t.join(timeout=30)
 
         assert not errors, f"Errors: {errors}"
-        assert sorted(results) == sorted(i * 2 for i in range(5))
+        successes = [out.result for out in outputs if out.traceback is None]
+        busy = [out for out in outputs if out.traceback and out.traceback.exc_type == "InstanceBusyError"]
+        assert len(successes) == 1
+        assert len(busy) == 4
+
+    @pytest.mark.asyncio
+    async def test_concurrent_exec_across_instances_runs_in_parallel(self):
+        """Different instances should execute without a shared global exec lock."""
+        from mtp.runtime.runtime import Instance
+
+        first = Instance()
+        second = Instance()
+
+        start = time.perf_counter()
+        out_a, out_b = await asyncio.gather(
+            first.exec(code="import time; time.sleep(0.2); result = 'a'"),
+            second.exec(code="import time; time.sleep(0.2); result = 'b'"),
+        )
+        elapsed = time.perf_counter() - start
+
+        assert out_a.traceback is None
+        assert out_b.traceback is None
+        assert out_a.result == "a"
+        assert out_b.result == "b"
+        assert elapsed < 0.35
+
+    @pytest.mark.asyncio
+    async def test_same_instance_async_exec_returns_busy_error(self):
+        """Overlapping async exec calls on one instance should not queue."""
+        from mtp.runtime.runtime import Instance
+
+        inst = Instance()
+        slow = asyncio.create_task(inst.exec(code="import time; time.sleep(0.2); result = 'slow'"))
+        await asyncio.sleep(0.05)
+        fast = await inst.exec(code="result = 'fast'")
+        done = await slow
+
+        assert done.traceback is None
+        assert done.result == "slow"
+        assert fast.traceback is not None
+        assert fast.traceback.exc_type == "InstanceBusyError"
 
     def test_exec_sync_from_async_context(self):
         """exec_sync called directly within an async def should work."""

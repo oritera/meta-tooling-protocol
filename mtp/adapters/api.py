@@ -19,7 +19,14 @@ from mtp.cli.commands.call import (
     _execute_registry_request,
     _render_registry_request,
 )
-from mtp.runtime import BlockingInput, BlockingOutput, Instance
+from mtp.runtime import (
+    BlockingInput,
+    BlockingOutput,
+    Instance,
+    close_instance as close_runtime_instance,
+    get_registered_instance,
+    register_instance,
+)
 from mtp.infra import get_registry, reset_context_registry, set_context_registry
 from mtp.infra.models import InfraManager, load_infra
 from mtp.infra.registry import Registry
@@ -34,6 +41,20 @@ JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 
+class CreateInstanceRequest(BaseModel):
+    instance_id: str | None = None
+    notebook_path: str | None = None
+
+
+class CreateInstanceResponse(BaseModel):
+    instance_id: str
+
+
+class CloseInstanceResponse(BaseModel):
+    closed: bool
+    instance_id: str
+
+
 class APIAdapter:
     """Expose MTP as a FastAPI application."""
 
@@ -45,9 +66,7 @@ class APIAdapter:
         infra: InfraManager | None = None,
         infra_path: Path | None = None,
     ) -> None:
-        self._instances: dict[str, Instance] = {}
-        if instance is not None:
-            self._instances["default"] = instance
+        self._seed_instance = instance
         if registry is not None:
             resolved_registry = registry
             resolved_infra = infra or InfraManager()
@@ -84,7 +103,7 @@ class APIAdapter:
         )
 
     def app(self, *, path: str = ""):
-        from fastapi import FastAPI
+        from fastapi import FastAPI, HTTPException
 
         base_path = "/" + path.strip("/") if path.strip("/") else ""
         app = FastAPI(
@@ -95,20 +114,46 @@ class APIAdapter:
             redoc_url=f"{base_path}/redoc",
         )
 
-        def _get_instance(instance_id: str, *, notebook_path: str | None = None) -> Instance:
-            instance = self._instances.get(instance_id)
+        def _create_instance(*, notebook_path: str | None = None) -> Instance:
+            instance = self._seed_instance
+            self._seed_instance = None
             if instance is None:
                 instance = Instance(notebook_path=notebook_path)
-                # Auto-register all registry namespaces as builtins
-                for ns_name in self._registry.list_namespaces():
-                    try:
-                        instance.use(ns_name)
-                    except Exception:
-                        pass
-                self._instances[instance_id] = instance
             elif notebook_path:
                 instance.set_notebook_path(notebook_path)
+            for ns_name in self._registry.list_namespaces():
+                try:
+                    instance.use(ns_name)
+                except Exception:
+                    pass
             return instance
+
+        @app.post(
+            f"{base_path}/instances",
+            response_model=CreateInstanceResponse,
+            operation_id="new_instance",
+            description="Create a new runtime instance and return its instance_id.",
+        )
+        async def create_instance_mtp(request: CreateInstanceRequest | None = None) -> CreateInstanceResponse:
+            notebook_path = request.notebook_path if request is not None else None
+            requested_id = request.instance_id if request is not None else None
+            token = set_context_registry(self._call_state.registry)
+            try:
+                instance = _create_instance(notebook_path=notebook_path)
+                instance_id = register_instance(instance, instance_id=requested_id)
+            finally:
+                reset_context_registry(token)
+            return CreateInstanceResponse(instance_id=instance_id)
+
+        @app.delete(
+            f"{base_path}/instances/{{instance_id}}",
+            response_model=CloseInstanceResponse,
+            operation_id="close_instance",
+            description="Close a runtime instance and release any held locks.",
+        )
+        async def close_instance_mtp(instance_id: str) -> CloseInstanceResponse:
+            closed = close_runtime_instance(instance_id)
+            return CloseInstanceResponse(closed=closed, instance_id=instance_id)
 
         @app.post(
             f"{base_path}/python_exec",
@@ -132,8 +177,14 @@ class APIAdapter:
             },
         )
         async def python_exec_mtp(request: BlockingInput) -> BlockingOutput:
-            instance_id = request.instance_id or "default"
-            instance = _get_instance(instance_id, notebook_path=request.notebook_path)
+            if not request.instance_id:
+                raise HTTPException(status_code=400, detail="instance_id is required. Create one via POST /instances.")
+            try:
+                instance = get_registered_instance(request.instance_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if request.notebook_path:
+                instance.set_notebook_path(request.notebook_path)
             token = set_context_registry(self._call_state.registry)
             try:
                 return await exec_blocking(
