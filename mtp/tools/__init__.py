@@ -23,8 +23,7 @@ __all__ = []
 _TOP_LEVEL_TOOL_EXPORTS: dict[str, tuple[str, str]] = {
     "submit_checkpoint": ("intent_claw.tools.checkpoint", "submit_checkpoint"),
     "evaluation": ("intent_claw.tools.checkpoint", "evaluation"),
-    "eval_decision": ("intent_claw.tools.checkpoint", "eval_decision"),
-    "submit_report": ("intent_claw.tools.report", "submit_report"),
+    "decision": ("intent_claw.tools.checkpoint", "decision"),
 }
 
 
@@ -115,21 +114,21 @@ class _NamespaceProxy:
         toolset = self._namespace.toolsets.get(name)
         if toolset is not None:
             return _ToolsetProxy(toolset, infra_type=self._namespace.infra_type or "")
-        # Fallthrough: if namespace has exactly one toolset, delegate to it.
-        # This avoids the `fs.fs.glob` stutter when namespace and toolset share a name.
-        if len(self._namespace.toolsets) == 1 and not self._namespace.tools:
-            sole_ts = next(iter(self._namespace.toolsets.values()))
-            if name in sole_ts.tools:
-                proxy = _ToolsetProxy(sole_ts, infra_type=self._namespace.infra_type or "")
+        # Fallthrough: search every toolset for the tool name. This lets
+        # callers write `ns.tool_name` without having to know which toolset
+        # it lives in, and avoids the `fs.fs.glob` stutter for single-toolset
+        # namespaces.
+        for ts in self._namespace.toolsets.values():
+            if name in ts.tools:
+                proxy = _ToolsetProxy(ts, infra_type=self._namespace.infra_type or "")
                 return getattr(proxy, name)
         raise AttributeError(name)
 
     def __dir__(self):
         names = set(self._namespace.tools.keys()) | set(self._namespace.toolsets.keys())
-        # When there's a single toolset, also expose its tools at namespace level
-        if len(self._namespace.toolsets) == 1 and not self._namespace.tools:
-            sole_ts = next(iter(self._namespace.toolsets.values()))
-            names |= set(sole_ts.tools.keys())
+        # Expose every toolset's tools at namespace level for discovery.
+        for ts in self._namespace.toolsets.values():
+            names |= set(ts.tools.keys())
         return sorted(names)
 
 
