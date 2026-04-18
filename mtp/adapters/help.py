@@ -14,8 +14,16 @@ __all__ = [
 
 def tool_descriptions(*, registry: "Registry | None" = None) -> dict[str, str]:
     return {
-        "new_instance": "Create a new runtime instance and return its instance_id.",
+        "new_instance": (
+            "Create a new runtime instance and return its instance_id. "
+            "Accepts optional `id` (must be unique; raises on collision) and "
+            "`description` (free-form note shown by list_instances)."
+        ),
         "close_instance": "Close a runtime instance and release any held locks.",
+        "list_instances": (
+            "List currently registered runtime instances with descriptive metadata: "
+            "`[{id, description, busy, job_count, notebook_path}]`."
+        ),
         "python_exec": exec_description(registry=registry),
     }
 

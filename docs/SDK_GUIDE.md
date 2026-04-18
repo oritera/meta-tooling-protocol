@@ -124,6 +124,7 @@ from mtp.runtime import (
     set_instance,
     clear_instance,
     close_instance,
+    list_registered_instances,
 )
 
 # 获取当前实例
@@ -134,6 +135,9 @@ set_instance(my_instance)
 
 # 清除当前实例引用
 clear_instance()
+
+# 列出当前进程内已注册的所有 instance_id
+ids = list_registered_instances()
 
 # 按 id 关闭并释放实例资源
 close_instance(instance_id)
@@ -381,6 +385,7 @@ if __name__ == "__main__":
 **API 端点：**
 
 - `POST /mtp/instances` - 创建显式运行时实例
+- `GET /mtp/instances` - 列出当前进程内所有 instance_id
 - `DELETE /mtp/instances/{instance_id}` - 关闭运行时实例
 - `POST /mtp/python_exec` - 执行 Python 代码
 
@@ -388,6 +393,7 @@ if __name__ == "__main__":
 
 ```bash
 curl -X POST http://localhost:8000/mtp/instances
+curl http://localhost:8000/mtp/instances
 
 curl -X POST http://localhost:8000/mtp/python_exec \
   -H "Content-Type: application/json" \
@@ -515,6 +521,7 @@ asyncio.run(main())
 | `clear_instance()` | 清除实例引用 |
 | `ensure_instance()` | 获取当前绑定实例，不再隐式创建 |
 | `new_instance()` | 创建并返回显式实例 id |
+| `list_registered_instances()` | 列出当前进程内所有已注册 instance_id |
 | `close_instance()` | 按实例 id 关闭并释放实例 |
 
 ### 堆操作函数

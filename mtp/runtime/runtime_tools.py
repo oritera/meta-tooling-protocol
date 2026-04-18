@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 from mtp.core.docgen import namespace, tool, toolset
 from mtp.infra import get_registry
-from .io import BlockingOutput
+from .io import BlockingOutput, InstanceInfo
 from .runtime import (
     ensure_instance,
     heap_get,
@@ -22,6 +22,8 @@ from .runtime import (
     heap_lock,
     heap_try_lock,
     get_registered_instance,
+    list_registered_instances,
+    list_registered_instance_info,
     register_instance,
     close_instance,
     get_global_heap,
@@ -41,11 +43,26 @@ class RuntimeTools:
     async def exec(
         self,
         code: str,
-        timeout: int = 30,
+        timeout: float | None = 120.0,
         notebook_path: Optional[str] = None,
         instance_id: Optional[str] = None,
     ) -> BlockingOutput:
-        """Execute Python code and return stdout/stderr/result.
+        """Execute Python code in a persistent IPython session and return stdout/stderr/result.
+
+        Variables persist across calls — define helpers in one call, use them later.
+        Use print() for debug output. Assign to ``result`` to return data.
+        Tools like job_run(...) return structured objects (dict with stdout, stderr, returncode).
+
+        `timeout` is a wall-clock budget in seconds (default 120). If the cell
+        exceeds it, this call returns with a TimeoutError traceback; the cell
+        thread is abandoned. For long-running commands use shell_start() +
+        shell_read() instead.
+
+        Built-in functions available inside python_exec:
+        - reasoning(prompt: str) — invoke a sub-reasoning LLM call, returns result string.
+        - recall() — retrieve past execution records from previous runs as reference.
+          recall(node_id="x") to filter, recall(limit=5) to limit count.
+          Recalled records are reference only — re-verify before treating as current facts.
 
         Examples:
             code = "x = 1\\nresult = x + 1"
@@ -57,11 +74,16 @@ class RuntimeTools:
             notebook_path=notebook_path,
             use_context=False,
             set_notebook=True,
+            timeout=timeout,
         )
 
     @tool()
     def heap_get(self, key: str, default: Any = None, lock: bool = False) -> Any:
-        """Get a heap value by key. Use lock=True to acquire a per-key lock.
+        """Get a value from the shared heap. The heap is persistent state shared across all nodes.
+
+        Small data (< 2 KB) can be stored directly. For large results, persist via
+        tools and store only a reference key in the heap.
+        Use lock=True to acquire a per-key lock for concurrent access.
 
         Examples:
             result = heap_get("counter", 0)
@@ -69,13 +91,17 @@ class RuntimeTools:
         return heap_get(key, default=default, lock=lock)
 
     @tool()
-    def heap_set(self, key: str, value: Any) -> Any:
-        """Set a heap value by key and return the value.
+    def heap_set(self, key: str, value: Any, description: str = "") -> Any:
+        """Set a value in the shared heap. The heap is persistent state shared across all nodes.
+
+        Provide a short description so other nodes understand the value's purpose.
+        Small data (< 2 KB) can be stored directly. For large results, persist via
+        tools and store only a reference key in the heap.
 
         Examples:
-            result = heap_set("counter", 1)
+            result = heap_set("target_url", "https://example.com", "Target URL for scanning")
         """
-        return heap_set(key, value)
+        return heap_set(key, value, description=description)
 
     @tool()
     def heap_delete(self, key: str) -> bool:
@@ -132,11 +158,25 @@ class RuntimeTools:
         return heap_release(key)
 
     @tool()
-    def new_instance(self, notebook_path: Optional[str] = None) -> str:
+    def new_instance(
+        self,
+        id: Optional[str] = None,
+        description: str = "",
+        notebook_path: Optional[str] = None,
+    ) -> str:
         """Create a new runtime instance and return its instance id.
 
+        Args:
+            id: Optional explicit id (e.g. "alpha", "build-runner"). Must be
+                unique; raises InstanceIdConflictError if the id is already
+                in use. When omitted, a uuid4 hex is generated.
+            description: Free-form note about the instance's purpose; shown
+                by list_instances() to help tell parallel instances apart.
+            notebook_path: Optional .ipynb file to persist cell outputs.
+
         Examples:
-            result = new_instance()
+            iid = new_instance()
+            iid = new_instance(id="alpha", description="exploration lane")
         """
         registry = get_registry()
         instance = Instance(notebook_path=notebook_path)
@@ -145,7 +185,9 @@ class RuntimeTools:
                 instance.use(ns_name)
             except Exception:
                 pass
-        return register_instance(instance, bind=True)
+        return register_instance(
+            instance, instance_id=id, description=description, bind=True,
+        )
 
     @tool()
     def close_instance(self, instance_id: Optional[str] = None) -> bool:
@@ -155,6 +197,19 @@ class RuntimeTools:
             close_instance()
         """
         return close_instance(instance_id)
+
+    @tool()
+    def list_instances(self) -> list[InstanceInfo]:
+        """List currently registered runtime instances with descriptive metadata.
+
+        Each entry has ``id``, ``description``, ``busy`` (True while a cell is
+        running), ``job_count`` (live background jobs), and ``notebook_path``.
+
+        Examples:
+            for info in list_instances():
+                print(info.id, info.description, info.busy)
+        """
+        return list_registered_instance_info()
 
     @tool()
     def get_global_heap(self) -> dict[str, Any]:

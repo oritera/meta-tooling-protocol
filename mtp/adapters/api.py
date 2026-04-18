@@ -23,8 +23,11 @@ from mtp.runtime import (
     BlockingInput,
     BlockingOutput,
     Instance,
+    InstanceInfo,
     close_instance as close_runtime_instance,
     get_registered_instance,
+    list_registered_instances,
+    list_registered_instance_info,
     register_instance,
 )
 from mtp.infra import get_registry, reset_context_registry, set_context_registry
@@ -43,6 +46,7 @@ JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 class CreateInstanceRequest(BaseModel):
     instance_id: str | None = None
+    description: str = ""
     notebook_path: str | None = None
 
 
@@ -137,10 +141,13 @@ class APIAdapter:
         async def create_instance_mtp(request: CreateInstanceRequest | None = None) -> CreateInstanceResponse:
             notebook_path = request.notebook_path if request is not None else None
             requested_id = request.instance_id if request is not None else None
+            description = request.description if request is not None else ""
             token = set_context_registry(self._call_state.registry)
             try:
                 instance = _create_instance(notebook_path=notebook_path)
-                instance_id = register_instance(instance, instance_id=requested_id)
+                instance_id = register_instance(
+                    instance, instance_id=requested_id, description=description,
+                )
             finally:
                 reset_context_registry(token)
             return CreateInstanceResponse(instance_id=instance_id)
@@ -154,6 +161,15 @@ class APIAdapter:
         async def close_instance_mtp(instance_id: str) -> CloseInstanceResponse:
             closed = close_runtime_instance(instance_id)
             return CloseInstanceResponse(closed=closed, instance_id=instance_id)
+
+        @app.get(
+            f"{base_path}/instances",
+            response_model=list[InstanceInfo],
+            operation_id="list_instances",
+            description="List all currently registered runtime instances with descriptive metadata.",
+        )
+        async def list_instances_mtp() -> list[InstanceInfo]:
+            return list_registered_instance_info()
 
         @app.post(
             f"{base_path}/python_exec",
@@ -177,16 +193,30 @@ class APIAdapter:
             },
         )
         async def python_exec_mtp(request: BlockingInput) -> BlockingOutput:
-            if not request.instance_id:
-                raise HTTPException(status_code=400, detail="instance_id is required. Create one via POST /instances.")
-            try:
-                instance = get_registered_instance(request.instance_id)
-            except KeyError as exc:
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
-            if request.notebook_path:
-                instance.set_notebook_path(request.notebook_path)
             token = set_context_registry(self._call_state.registry)
             try:
+                if not request.instance_id:
+                    # Auto-create an instance so zero-ceremony `POST /python_exec`
+                    # with just {code: "..."} works. The resulting instance_id
+                    # is echoed back in BlockingOutput.instance_id for reuse.
+                    instance = _create_instance(notebook_path=request.notebook_path)
+                    request = request.model_copy(
+                        update={"instance_id": register_instance(instance)}
+                    )
+                else:
+                    try:
+                        instance = get_registered_instance(request.instance_id)
+                    except KeyError as exc:
+                        known = list_registered_instances()
+                        raise HTTPException(
+                            status_code=404,
+                            detail=(
+                                f"{exc}. Omit instance_id to auto-create one, or "
+                                f"pick from: {known or '(none)'}."
+                            ),
+                        ) from exc
+                if request.notebook_path:
+                    instance.set_notebook_path(request.notebook_path)
                 return await exec_blocking(
                     request,
                     instance,

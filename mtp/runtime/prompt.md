@@ -1,11 +1,11 @@
 # MTP Runtime - AI Usage Guide
 
-MTP exposes `new_instance` and `python_exec` as the primary runtime tools for AI agents.
+MTP exposes `new_instance`, `list_instances`, `close_instance`, and `python_exec` as the primary runtime tools for AI agents.
 
 ## Core Features
 
-### 1. Explicit Runtime Instances
-Create a runtime explicitly with `new_instance()` and pass the returned `instance_id` to `python_exec`. Execution results persist across calls for the same `instance_id`.
+### 1. Anonymous + Named Runtime Instances
+`python_exec(code=...)` works with no `instance_id` — a fresh instance is auto-created and its id is echoed back in `BlockingOutput.instance_id`. Pass that id on subsequent calls to reuse in-memory state. When you need parallel lanes, create named instances explicitly with `new_instance(id=..., description=...)`; duplicate ids raise `InstanceIdConflictError`. Use `list_instances()` for a rich view of existing instances; `close_instance(id)` to dispose.
 
 ### 2. Cross-Instance Shared Heap
 The global heap enables **data sharing across different runtime instances**. Use `heap_set`/`heap_get` to share state between independent executions.
@@ -20,9 +20,13 @@ Execute Python code in a persistent runtime context. The last expression value i
 
 **Signature:**
 ```python
-new_instance(notebook_path: Optional[str] = None) -> str
-python_exec(code: str, instance_id: str, notebook_path: Optional[str] = None) -> BlockingOutput
+new_instance(id: str | None = None, description: str = "", notebook_path: str | None = None) -> str
+list_instances() -> list[InstanceInfo]   # {id, description, busy, job_count, notebook_path}
+close_instance(instance_id: str) -> bool
+python_exec(code: str, instance_id: str | None = None, notebook_path: str | None = None, timeout: float | None = 120.0) -> BlockingOutput
 ```
+
+`BlockingOutput.instance_id` is always populated — echo it back as `instance_id=` on your next call to reuse the same in-memory state.
 
 **Returning data:**
 - **Last expression** → returned as `result` field (like Jupyter/IPython)
@@ -43,15 +47,23 @@ print("processing...")
 
 **Persistent context** - variables remain in memory across calls for the same instance:
 ```python
-instance_id = new_instance()
+# Zero-ceremony: the first call auto-creates an instance; reuse its id thereafter
+out = python_exec(code="counter = 1")
+iid = out.instance_id
+python_exec(code="counter += 1\ncounter", instance_id=iid)  # result=2
 
-python_exec(code="counter = 1", instance_id=instance_id)
-python_exec(code="counter += 1\ncounter", instance_id=instance_id)  # result=2
-
-python_exec(code="data = {'items': []}", instance_id=instance_id)
-python_exec(code="data['items'].append('first')", instance_id=instance_id)
-python_exec(code="data['items'].append('second')\ndata", instance_id=instance_id)
+python_exec(code="data = {'items': []}", instance_id=iid)
+python_exec(code="data['items'].append('first')", instance_id=iid)
+python_exec(code="data['items'].append('second')\ndata", instance_id=iid)
 # result={'items': ['first', 'second']}
+```
+
+**Named lanes** - when you want multiple parallel instances:
+```python
+new_instance(id="explore", description="scanning API surface")
+new_instance(id="build",   description="running tests/lints")
+python_exec(code="paths = glob('src/**/*.py')", instance_id="explore")
+python_exec(code="out = job_run('pytest -q')",    instance_id="build")
 ```
 
 **Access Infra Tools:**

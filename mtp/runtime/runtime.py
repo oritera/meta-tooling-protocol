@@ -28,7 +28,7 @@ from IPython.utils.capture import CapturedIO, capture_output
 import nbformat
 from nbformat.notebooknode import NotebookNode
 
-from .io import BlockingOutput, ToolCallTrace, Traceback
+from .io import BlockingOutput, InstanceInfo, ToolCallTrace, Traceback
 
 __all__ = [
     "Instance",
@@ -37,6 +37,7 @@ __all__ = [
     "ToolCallSpec",
     "get_instance",
     "get_registered_instance",
+    "list_registered_instances",
     "register_instance",
     "set_instance",
     "reset_instance",
@@ -49,6 +50,7 @@ __all__ = [
     "heap_set",
     "heap_delete",
     "heap_keys",
+    "heap_descriptions",
     "heap_clear",
     "heap_release",
     "heap_lock",
@@ -75,6 +77,7 @@ _current_exec_cwd: ContextVar[str | None] = ContextVar("mtp_exec_cwd", default=N
 _tool_trace_buffer: ContextVar[list[ToolCallTrace] | None] = ContextVar("mtp_tool_trace_buffer", default=None)
 _tool_call_stack: ContextVar[tuple[str, ...]] = ContextVar("mtp_tool_call_stack", default=())
 _global_heap: dict[str, HeapValue] = {}
+_heap_descriptions: dict[str, str] = {}
 _heap_locks: dict[str, ThreadLock] = {}
 _registered_instances: dict[str, "Instance"] = {}
 _instance_registry_lock: ThreadRLock = threading.RLock()
@@ -90,6 +93,10 @@ class ToolCallBlockedError(RuntimeError):
 
 class InstanceBusyError(RuntimeError):
     """Raised when code execution is attempted on a busy runtime instance."""
+
+
+class InstanceIdConflictError(ValueError):
+    """Raised when ``new_instance(id=...)`` is called with an id already in use."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -900,6 +907,16 @@ def _current_heap() -> dict[str, HeapValue]:
     return inst.heap if inst is not None else _global_heap
 
 
+def _current_heap_descriptions() -> dict[str, str]:
+    """Return active heap description map."""
+    inst = _current_instance.get()
+    if inst is not None:
+        if not hasattr(inst, "_heap_descriptions"):
+            inst._heap_descriptions: dict[str, str] = {}  # type: ignore[attr-defined]
+        return inst._heap_descriptions  # type: ignore[attr-defined]
+    return _heap_descriptions
+
+
 def get_exec_cwd() -> Path | None:
     value = _current_exec_cwd.get()
     return Path(value) if value else None
@@ -932,12 +949,15 @@ def heap_get(key: str, default: T | None = None, lock: bool = False) -> HeapValu
     return _current_heap().get(key, default)
 
 
-def heap_set(key: str, value: T) -> T:
+def heap_set(key: str, value: T, description: str = "") -> T:
     _current_heap()[key] = value
+    if description:
+        _current_heap_descriptions()[key] = description
     return value
 
 
 def heap_delete(key: str) -> bool:
+    _current_heap_descriptions().pop(key, None)
     return _current_heap().pop(key, None) is not None
 
 
@@ -945,8 +965,14 @@ def heap_keys() -> list[str]:
     return list(_current_heap().keys())
 
 
+def heap_descriptions() -> dict[str, str]:
+    """Return a copy of the heap description map (key → description)."""
+    return dict(_current_heap_descriptions())
+
+
 def heap_clear() -> None:
     _current_heap().clear()
+    _current_heap_descriptions().clear()
 
 
 def heap_release(key: str) -> bool:
@@ -983,6 +1009,11 @@ class Instance(BaseModel):
 
     heap: dict[str, HeapValue] = Field(default_factory=dict)
     builtins: dict[str, object] = Field(default_factory=dict, exclude=True)
+    description: str = Field(
+        default="",
+        exclude=True,
+        description="Free-form note about this instance's purpose (set via new_instance).",
+    )
     notebook_path: str | None = Field(default=None, exclude=True)
     tool_result_limit: int | None = Field(default=_DEFAULT_TOOL_RESULT_LIMIT, exclude=True)
     exec_hook: ExecHook | None = Field(default=None, exclude=True)
@@ -994,6 +1025,9 @@ class Instance(BaseModel):
     _exec_cwd_override: Path | None = PrivateAttr(default=None)
     _exec_lock: ThreadLock | None = PrivateAttr(default=None)
     _instance_id: str | None = PrivateAttr(default=None)
+    # Background jobs spawned by job_start(); cleaned up on close_instance.
+    _shell_jobs: dict[str, object] = PrivateAttr(default_factory=dict)
+    _shell_jobs_lock: ThreadLock | None = PrivateAttr(default=None)
 
     def __init__(self, **data: object) -> None:
         super().__init__(**data)
@@ -1010,6 +1044,8 @@ class Instance(BaseModel):
         self._user_ns = dict(self._shell.user_ns)
         if self._exec_lock is None:
             self._exec_lock = threading.Lock()
+        if self._shell_jobs_lock is None:
+            self._shell_jobs_lock = threading.Lock()
         if self.notebook_path:
             self._load_notebook()
 
@@ -1045,8 +1081,8 @@ class Instance(BaseModel):
 
             instance.use("mtp")                                     # everything
             instance.use("mtp", toolsets=["builtin"])               # all builtins
-            instance.use("mtp", toolsets=["builtin"], tools=["shell", "edit"])
-            instance.use("mtp", tools=["shell"])                    # from any toolset
+            instance.use("mtp", toolsets=["builtin"], tools=["job_run", "edit"])
+            instance.use("mtp", tools=["job_run"])                  # from any toolset
 
         Returns self for chaining.
         """
@@ -1160,6 +1196,58 @@ class Instance(BaseModel):
                 pass
             self._held_locks.discard(key)
 
+    # --- background job registry (scoped to this instance) ---------------
+
+    def register_job(self, job: object) -> None:
+        """Attach a background job to this instance.
+
+        Jobs registered here are killed when the instance is closed. Called by
+        job_start(); external code should not call this directly.
+        """
+        lock = self._shell_jobs_lock
+        if lock is None:
+            return
+        job_id = getattr(job, "job_id", None)
+        if not isinstance(job_id, str):
+            return
+        with lock:
+            self._shell_jobs[job_id] = job
+
+    def get_job(self, job_id: str) -> object | None:
+        lock = self._shell_jobs_lock
+        if lock is None:
+            return None
+        with lock:
+            return self._shell_jobs.get(job_id)
+
+    def drop_job(self, job_id: str) -> None:
+        lock = self._shell_jobs_lock
+        if lock is None:
+            return
+        with lock:
+            self._shell_jobs.pop(job_id, None)
+
+    def list_jobs(self) -> list[object]:
+        lock = self._shell_jobs_lock
+        if lock is None:
+            return []
+        with lock:
+            return list(self._shell_jobs.values())
+
+    def kill_all_jobs(self) -> None:
+        """Terminate every background job registered to this instance."""
+        for job in self.list_jobs():
+            close = getattr(job, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+        lock = self._shell_jobs_lock
+        if lock is not None:
+            with lock:
+                self._shell_jobs.clear()
+
     def set_exec_cwd_override(self, cwd: Path | None) -> None:
         self._exec_cwd_override = cwd
 
@@ -1241,6 +1329,7 @@ class Instance(BaseModel):
         *,
         code: str,
         builtins: dict[str, object] | None = None,
+        timeout: float | None = None,
     ) -> BlockingOutput:
         trace_tokens: tuple[Token, Token] | None = None
         # Hook: before_tool_use (async-first; sync callables run in thread)
@@ -1250,6 +1339,7 @@ class Instance(BaseModel):
                 return BlockingOutput(
                     stdout="",
                     stderr=str(hr.get("reason", "blocked by hook")),
+                    instance_id=self._instance_id,
                     result=None, traceback=None,
                 )
             code_override = hr.get("code") if hr else None
@@ -1268,6 +1358,7 @@ class Instance(BaseModel):
             return BlockingOutput(
                 stdout="",
                 stderr=str(error),
+                instance_id=self._instance_id,
                 result=None,
                 tool_calls=_end_tool_trace(trace_tokens),
                 traceback=Traceback.from_exception(error),
@@ -1288,6 +1379,9 @@ class Instance(BaseModel):
         stdout_text = ""
         stderr_text = ""
         error: BaseException | None = None
+        exec_result = None
+        captured = None
+        effective_timeout = timeout if timeout is not None else 120.0
         exec_cwd = get_exec_cwd()
         try:
             saved_ns = shell.user_ns
@@ -1295,19 +1389,45 @@ class Instance(BaseModel):
             exec_cwd_str = str(exec_cwd) if exec_cwd is not None else None
             shell.user_ns = self._user_ns
             try:
-                # Run cell in a worker thread so that sync tools called from
+                # Run the cell in a worker thread so sync tools called from
                 # within the cell can safely use run_sync() -> bg_loop without
-                # deadlocking (bg_loop is free while we await to_thread here).
-                exec_result, captured = await asyncio.to_thread(
-                    self._run_cell_in_thread, shell, code, exec_cwd_str
+                # deadlocking the main event loop.
+                #
+                # We schedule the task and wait via asyncio.wait() with a
+                # timeout, *not* asyncio.wait_for() — because wait_for() on a
+                # to_thread future blocks on the underlying thread finishing
+                # even after the timeout fires (Python cannot cancel a running
+                # thread). asyncio.wait() simply returns {done, pending} and
+                # lets us proceed regardless. The pending task (and its thread)
+                # is intentionally abandoned: the cell is detached and keeps
+                # running in the ThreadPoolExecutor until it exits on its own.
+                cell_task = asyncio.create_task(
+                    asyncio.to_thread(
+                        self._run_cell_in_thread, shell, code, exec_cwd_str
+                    )
                 )
-                error = exec_result.error_in_exec or exec_result.error_before_exec if exec_result else None
-                stdout_text = captured.stdout if captured else ""
-                stderr_text = captured.stderr if captured else ""
+                done, _pending = await asyncio.wait(
+                    {cell_task}, timeout=effective_timeout,
+                )
+                if cell_task in done:
+                    exec_result, captured = cell_task.result()
+                    error = exec_result.error_in_exec or exec_result.error_before_exec if exec_result else None
+                    stdout_text = captured.stdout if captured else ""
+                    stderr_text = captured.stderr if captured else ""
+                else:
+                    # Cell thread is still running; surface a TimeoutError and
+                    # return so the caller (e.g. pydantic-ai CallToolsNode) can
+                    # proceed. The detached thread will keep running in the
+                    # executor — Python cannot kill it. For long-running
+                    # commands use job_start() + job_read() instead.
+                    error = TimeoutError(
+                        f"python_exec exceeded wall-clock timeout of {effective_timeout:.1f}s. "
+                        f"The cell thread is detached and may still be running; "
+                        f"use job_start()/job_read() for long-running commands, "
+                        f"and new_instance() if subsequent calls misbehave."
+                    )
             except Exception as exc:
                 error = exc
-                exec_result = None
-                captured = None
             finally:
                 shell.user_ns = saved_ns
         finally:
@@ -1334,6 +1454,7 @@ class Instance(BaseModel):
         output = BlockingOutput(
             stdout=stdout_text,
             stderr=stderr_text,
+            instance_id=self._instance_id,
             result=result_value,
             tool_calls=tool_calls,
             traceback=tb,
@@ -1443,12 +1564,26 @@ def register_instance(
     instance: Instance,
     *,
     instance_id: str | None = None,
+    description: str = "",
     bind: bool = False,
 ) -> str:
     resolved_id = instance_id or instance._instance_id or uuid4().hex
     with _instance_registry_lock:
+        # Only raise on conflict when caller supplied an explicit id. Auto-
+        # generated uuids won't collide in practice; self-reregistering an
+        # existing instance (same object, same id) is tolerated.
+        if instance_id is not None:
+            existing = _registered_instances.get(resolved_id)
+            if existing is not None and existing is not instance:
+                raise InstanceIdConflictError(
+                    f"instance id {resolved_id!r} already exists; use it "
+                    f"directly via python_exec(instance_id={resolved_id!r}), "
+                    f"inspect with list_instances(), or choose a different id."
+                )
         _registered_instances[resolved_id] = instance
     instance._instance_id = resolved_id
+    if description:
+        instance.description = description
     if bind:
         set_instance(instance)
     return resolved_id
@@ -1464,6 +1599,33 @@ def get_registered_instance(instance_id: str, *, bind: bool = False) -> Instance
     return instance
 
 
+def list_registered_instances() -> list[str]:
+    """Return all currently registered runtime instance ids (ids only)."""
+    with _instance_registry_lock:
+        return list(_registered_instances.keys())
+
+
+def list_registered_instance_info() -> list["InstanceInfo"]:
+    """Return rich info for all currently registered runtime instances."""
+    with _instance_registry_lock:
+        items = list(_registered_instances.items())
+    result: list[InstanceInfo] = []
+    for inst_id, inst in items:
+        lock = inst._exec_lock
+        busy = bool(lock is not None and lock.locked())
+        job_count = len(inst._shell_jobs or {})
+        result.append(
+            InstanceInfo(
+                id=inst_id,
+                description=inst.description or "",
+                busy=busy,
+                job_count=job_count,
+                notebook_path=inst.notebook_path,
+            )
+        )
+    return result
+
+
 def ensure_instance(instance: Instance | None = None) -> Instance:
     if instance is not None:
         return instance
@@ -1475,9 +1637,15 @@ def ensure_instance(instance: Instance | None = None) -> Instance:
     return current
 
 
-def new_instance() -> str:
+def new_instance(
+    *,
+    id: str | None = None,
+    description: str = "",
+) -> str:
     instance = Instance()
-    return register_instance(instance, bind=True)
+    return register_instance(
+        instance, instance_id=id, description=description, bind=True,
+    )
 
 
 def close_instance(instance_id: str | None = None) -> bool:
@@ -1498,6 +1666,7 @@ def close_instance(instance_id: str | None = None) -> bool:
             clear_instance()
         return False
 
+    target.kill_all_jobs()
     target.release_locks()
     target._instance_id = None
     if current is target:

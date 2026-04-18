@@ -1,7 +1,9 @@
 """
 MTP core runtime and doc helpers.
 
-Create a runtime with new_instance(), then use python_exec(instance_id=...) against that explicit instance. Your session has MEMORY:
+Call python_exec(code=...) to execute Python; if you don't pass `instance_id`
+a fresh instance is auto-created and echoed back in `BlockingOutput.instance_id`.
+Reuse that id on subsequent calls to keep state. Your session has MEMORY:
 - Variables, objects, and imports persist across python_exec calls for the same instance_id.
 - The heap (heap["key"]) is shared working memory accessible everywhere.
 - The last expression value is automatically returned to the caller.
@@ -13,28 +15,36 @@ How to read this doc (for AI):
 - `mtp` contains optional runtime tools (toolsets + builtin tools) when enabled.
 - `infra` lists registered external tools (cmd/python/mcp/sdk) by infra name.
 - Use the tool names exactly as listed in each section.
-- For python execution, first call new_instance(), then call mtp.runtime.python_exec (MCP) or POST /mtp/python_exec (API) with that instance_id.
+- For python execution, just call python_exec(code=...) — instance is auto-created. Or create a named one with new_instance(id=..., description=...) and pass instance_id. Use list_instances() to inspect; close_instance(id) to release.
 - For infra tools, import from `mtp.tools` and pass arguments via keyword args.
 - By default, imports resolve from ~/.mtp/infra.yaml; set MTP_INFRA to use a local infra.yaml.
-- Use Instance.use("mtp", toolsets=["builtin"]) to register builtin tools (read, write, edit, shell, etc.).
+- Use Instance.use("mtp", toolsets=["builtin"]) to register builtin tools (read, write, edit, job_run, job_start, etc.).
 - Use Instance.use("mtp", toolsets=["runtime"]) to register runtime tools (python_exec, heap_*, etc.).
 - Progressive discovery: use `help(tool_name)` to see detailed docs, `dir(tool_name)` to list methods.
 
-new_instance and python_exec are the primary external runtime tools exposed by MTP.
+new_instance, list_instances, close_instance, and python_exec are the primary external runtime tools exposed by MTP.
 All infra tools are executed by running Python code through python_exec.
 
 ### new_instance
-Create a new runtime instance and return its instance_id.
+Create a new runtime instance and return its instance_id. Takes optional `id` (unique; raises on conflict) and `description`.
+
+### list_instances
+List currently registered runtime instances with rich info: `[{id, description, busy, job_count, notebook_path}]`.
+
+### close_instance
+Close a runtime instance and release any held locks.
 
 ### python_exec
-Execute Python code and return stdout/stderr/result.
+Execute Python code and return `{stdout, stderr, instance_id, result, tool_calls, traceback}`.
 
 #### Example
 
-instance_id = new_instance()
-code = "x = 1\nx + 1"
+# Zero-ceremony
+out = python_exec(code="x = 1\\nx + 1")
+# out.instance_id auto-created; reuse it:
+python_exec(code="x * 2", instance_id=out.instance_id)
 ```python
-def exec(self, code: 'str', instance_id: 'str', notebook_path: 'Optional[str]' = None) -> 'BlockingOutput'
+def exec(self, code: 'str', instance_id: 'str | None' = None, notebook_path: 'str | None' = None, timeout: 'float | None' = 120.0) -> 'BlockingOutput'
 ```
 
 Infra examples (all executed via python_exec; code runs inside python_exec):
@@ -153,7 +163,15 @@ __all__ = [
 
 
 def mcp_api_doc() -> str:
-    return "Create a runtime with `new_instance`, then execute Python in that persistent stateful runtime via `python_exec(instance_id=...)`. Variables and imports survive across calls for the same instance."
+    return (
+        "Lifecycle: `python_exec(code, instance_id=None)` auto-creates an instance "
+        "when `instance_id` is omitted; its id is echoed back on "
+        "`BlockingOutput.instance_id` — reuse that id on subsequent calls to keep "
+        "in-memory state. For named/parallel lanes call `new_instance(id=..., "
+        "description=...)` explicitly; inspect via `list_instances()` (returns "
+        "rich info), dispose via `close_instance(id)`. Variables and imports "
+        "survive across calls for the same instance."
+    )
 
 
 def mtp_doc() -> str:

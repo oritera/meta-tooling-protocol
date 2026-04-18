@@ -18,8 +18,11 @@ from mtp.runtime import (
     BlockingInput,
     BlockingOutput,
     Instance,
+    InstanceInfo,
     close_instance as close_runtime_instance,
     get_registered_instance,
+    list_registered_instances,
+    list_registered_instance_info,
     register_instance,
     reset_instance,
     set_instance,
@@ -147,28 +150,53 @@ class MCPAdapter:
         descriptions = tool_descriptions(registry=self._registry)
         registered: set[str] = set()
 
-        async def new_instance(notebook_path: str | None = None) -> str:
+        async def new_instance(
+            id: str | None = None,
+            description: str = "",
+            notebook_path: str | None = None,
+        ) -> str:
             instance = self._create_instance(notebook_path=notebook_path)
-            return register_instance(instance)
+            return register_instance(
+                instance, instance_id=id, description=description,
+            )
 
         async def close_instance(instance_id: str) -> bool:
             return close_runtime_instance(instance_id)
 
+        async def list_instances() -> list[InstanceInfo]:
+            return list_registered_instance_info()
+
         async def python_exec(
             code: str,
-            instance_id: str,
+            instance_id: str | None = None,
             notebook_path: str | None = None,
-            timeout: int | None = None,
+            timeout: float | None = 120.0,
         ) -> BlockingOutput:
-            _ = timeout
-            instance = get_registered_instance(instance_id)
+            if instance_id is None:
+                instance = self._create_instance(notebook_path=notebook_path)
+                instance_id = register_instance(instance)
+            else:
+                try:
+                    instance = get_registered_instance(instance_id)
+                except KeyError:
+                    known = list_registered_instances()
+                    raise RuntimeError(
+                        f"Runtime instance '{instance_id}' not found. "
+                        f"Omit instance_id to auto-create one, or inspect existing "
+                        f"ones with list_instances(). "
+                        f"Currently registered: {known or '(none)'}"
+                    ) from None
             request = BlockingInput(code=code, notebook_path=notebook_path, instance_id=instance_id)
-            return await exec_blocking_with_instance(request, instance, set_notebook=True)
+            return await exec_blocking_with_instance(
+                request, instance, set_notebook=True, timeout=timeout,
+            )
 
         tool(name="new_instance", description=descriptions["new_instance"])(new_instance)
         registered.add("new_instance")
         tool(name="close_instance", description=descriptions["close_instance"])(close_instance)
         registered.add("close_instance")
+        tool(name="list_instances", description=descriptions["list_instances"])(list_instances)
+        registered.add("list_instances")
         tool(name="python_exec", description=descriptions["python_exec"])(python_exec)
         registered.add("python_exec")
         if self._aggregate:

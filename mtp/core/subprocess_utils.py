@@ -9,6 +9,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
+_NT_CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+_NT_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def _merge_timeout_stream(
     primary: str | bytes | None,
     secondary: str | bytes | None,
@@ -24,15 +28,29 @@ def _merge_timeout_stream(
     return primary + secondary
 
 
+def _windows_taskkill_tree(pid: int) -> None:
+    # On Windows, Popen.terminate/kill only signal the direct child.
+    # `taskkill /F /T /PID <pid>` walks the whole tree, killing grandchildren
+    # (e.g. node.exe spawned by npx.cmd) that would otherwise keep stdout/stderr
+    # pipes open and deadlock Popen.communicate() waiting for EOF.
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            check=False,
+            capture_output=True,
+            timeout=5.0,
+            creationflags=_NT_CREATE_NO_WINDOW,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
 def _terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
     if proc.poll() is not None:
         return
 
     if os.name == "nt":
-        try:
-            proc.terminate()
-        except ProcessLookupError:
-            return
+        _windows_taskkill_tree(proc.pid)
     else:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -45,12 +63,8 @@ def _terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
     except subprocess.TimeoutExpired:
         pass
 
-    if os.name == "nt":
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            return
-    else:
+    # taskkill /F is already the strongest on Windows; only Unix needs KILL.
+    if os.name != "nt":
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -87,7 +101,7 @@ def run_subprocess(
         popen_kwargs["stderr"] = subprocess.PIPE
 
     if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        popen_kwargs["creationflags"] = _NT_CREATE_NEW_PROCESS_GROUP
     else:
         popen_kwargs["start_new_session"] = True
 
@@ -96,12 +110,15 @@ def run_subprocess(
         stdout, stderr = proc.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         _terminate_process_tree(proc)
-        stdout, stderr = proc.communicate()
+        try:
+            extra_out, extra_err = proc.communicate(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            extra_out, extra_err = None, None
         raise subprocess.TimeoutExpired(
             cmd=exc.cmd,
             timeout=exc.timeout,
-            output=_merge_timeout_stream(exc.output, stdout),
-            stderr=_merge_timeout_stream(exc.stderr, stderr),
+            output=_merge_timeout_stream(exc.output, extra_out),
+            stderr=_merge_timeout_stream(exc.stderr, extra_err),
         ) from None
 
     return subprocess.CompletedProcess(

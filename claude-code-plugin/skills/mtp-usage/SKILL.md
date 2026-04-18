@@ -34,6 +34,20 @@ MTP provides `python_exec` — a persistent Python runtime with access to all re
 
 ## python_exec Basics
 
+### Instance Lifecycle (do this first)
+
+Every `python_exec` call requires an `instance_id` — there is no implicit/default instance. Standard pattern: create one instance per session, reuse its id.
+
+```python
+iid = new_instance()                                    # → "abc123..."
+python_exec(code="x = 42", instance_id=iid)
+python_exec(code="x * 2", instance_id=iid)              # → result=84
+```
+
+Companion tools: `list_instances()` to inspect, `close_instance(iid)` to dispose.
+
+### Returning Data
+
 Two ways to return data:
 
 - **Last expression** → returned as `result` field (like Jupyter/IPython)

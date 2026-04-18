@@ -356,6 +356,7 @@ mtp api --host 0.0.0.0 --port 8080 --path /mtp/v1
 | 端点 | 方法 | 描述 |
 |------|------|------|
 | `{path}/instances` | POST | 创建显式运行时实例 |
+| `{path}/instances` | GET | 列出当前进程内所有 instance_id |
 | `{path}/instances/{instance_id}` | DELETE | 关闭运行时实例 |
 | `{path}/python_exec` | POST | 执行 Python 代码 |
 

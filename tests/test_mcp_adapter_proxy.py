@@ -95,9 +95,15 @@ class McpAdapterProxyTests(TestCase):
         mtp = MCPAdapter(aggregate=False, registry=Registry())
         mtp._register_tools(server)
 
-        self.assertEqual(set(server.tools), {"new_instance", "close_instance", "python_exec"})
+        self.assertEqual(
+            set(server.tools),
+            {"new_instance", "close_instance", "list_instances", "python_exec"},
+        )
 
         instance_id = asyncio.run(server.tools["new_instance"]())
+        listed = asyncio.run(server.tools["list_instances"]())
+        self.assertIn(instance_id, [info.id for info in listed])
+
         result = asyncio.run(
             server.tools["python_exec"](
                 code="value = 21\nresult = value * 2",
@@ -108,7 +114,80 @@ class McpAdapterProxyTests(TestCase):
 
         self.assertIsInstance(instance_id, str)
         self.assertEqual(result.result, 42)
+        self.assertEqual(result.instance_id, instance_id)
         self.assertTrue(closed)
+        self.assertNotIn(
+            instance_id,
+            [info.id for info in asyncio.run(server.tools["list_instances"]())],
+        )
+
+    def test_python_exec_unknown_instance_id_raises_actionable_error(self) -> None:
+        server = DummyServer()
+        mtp = MCPAdapter(aggregate=False, registry=Registry())
+        mtp._register_tools(server)
+
+        with self.assertRaises(RuntimeError) as ctx:
+            asyncio.run(
+                server.tools["python_exec"](
+                    code="x = 1",
+                    instance_id="default",
+                )
+            )
+
+        message = str(ctx.exception)
+        self.assertIn("'default' not found", message)
+        self.assertIn("Omit instance_id", message)
+        self.assertIn("list_instances()", message)
+
+    def test_python_exec_without_instance_id_auto_creates(self) -> None:
+        server = DummyServer()
+        mtp = MCPAdapter(aggregate=False, registry=Registry())
+        mtp._register_tools(server)
+
+        result = asyncio.run(
+            server.tools["python_exec"](code="x = 21\nresult = x * 2")
+        )
+
+        self.assertEqual(result.result, 42)
+        self.assertIsInstance(result.instance_id, str)
+        self.assertTrue(result.instance_id)
+
+        # Reusing the auto-created id preserves state across calls.
+        followup = asyncio.run(
+            server.tools["python_exec"](
+                code="result = x + 1",
+                instance_id=result.instance_id,
+            )
+        )
+        self.assertEqual(followup.result, 22)
+        self.assertEqual(followup.instance_id, result.instance_id)
+
+        asyncio.run(server.tools["close_instance"](instance_id=result.instance_id))
+
+    def test_new_instance_with_explicit_id_and_description(self) -> None:
+        server = DummyServer()
+        mtp = MCPAdapter(aggregate=False, registry=Registry())
+        mtp._register_tools(server)
+
+        returned = asyncio.run(
+            server.tools["new_instance"](id="alpha", description="scan lane")
+        )
+        self.assertEqual(returned, "alpha")
+
+        listed = asyncio.run(server.tools["list_instances"]())
+        entry = next((info for info in listed if info.id == "alpha"), None)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.description, "scan lane")
+        self.assertFalse(entry.busy)
+        self.assertEqual(entry.job_count, 0)
+
+        # Duplicate id raises.
+        from mtp.runtime import InstanceIdConflictError
+
+        with self.assertRaises(InstanceIdConflictError):
+            asyncio.run(server.tools["new_instance"](id="alpha"))
+
+        asyncio.run(server.tools["close_instance"](instance_id="alpha"))
 
     def test_aggregate_single_infra_path_resolves_relative_python_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

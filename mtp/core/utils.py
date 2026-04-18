@@ -42,9 +42,12 @@ async def exec_blocking(
     *,
     use_context: bool,
     set_notebook: bool,
+    timeout: float | None = None,
 ) -> BlockingOutput:
     active = resolve_instance(instance, use_context=use_context)
-    return await exec_blocking_with_instance(request, active, set_notebook=set_notebook)
+    return await exec_blocking_with_instance(
+        request, active, set_notebook=set_notebook, timeout=timeout,
+    )
 
 
 async def exec_blocking_with_instance(
@@ -52,10 +55,11 @@ async def exec_blocking_with_instance(
     instance: Instance,
     *,
     set_notebook: bool,
+    timeout: float | None = None,
 ) -> BlockingOutput:
     if set_notebook and request.notebook_path:
         instance.set_notebook_path(request.notebook_path)
-    return await instance.exec(code=request.code)
+    return await instance.exec(code=request.code, timeout=timeout)
 
 
 def exec_blocking_sync(
@@ -64,6 +68,7 @@ def exec_blocking_sync(
     *,
     use_context: bool,
     set_notebook: bool,
+    timeout: float | None = None,
 ) -> BlockingOutput:
     """Sync compatibility wrapper for exec_blocking().
 
@@ -71,7 +76,12 @@ def exec_blocking_sync(
     follow the same scheduling path as async callers.
     """
     from mtp.core.aio import run_sync
-    return run_sync(exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook))
+    return run_sync(
+        exec_blocking(
+            request, instance,
+            use_context=use_context, set_notebook=set_notebook, timeout=timeout,
+        )
+    )
 
 
 async def exec_code(
@@ -81,9 +91,13 @@ async def exec_code(
     notebook_path: Optional[str] = None,
     use_context: bool,
     set_notebook: bool,
+    timeout: float | None = None,
 ) -> BlockingOutput:
     request = BlockingInput(code=code, notebook_path=notebook_path)
-    return await exec_blocking(request, instance, use_context=use_context, set_notebook=set_notebook)
+    return await exec_blocking(
+        request, instance,
+        use_context=use_context, set_notebook=set_notebook, timeout=timeout,
+    )
 
 
 def find_openapi_spec_file(spec_root: Path) -> Path:

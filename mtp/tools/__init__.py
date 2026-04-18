@@ -8,15 +8,52 @@ Usage:
 from __future__ import annotations
 
 import importlib
+import inspect
 import sys
 from pathlib import Path
 from typing import Any
 
+from mtp.core.aio import sync_variant
 from mtp.infra import get_registry
 from mtp.infra.models import load_infra, resolve_infra_path
 from mtp.runtime.runtime import ToolCallSpec, run_sync_tool_call
 
 __all__ = []
+
+_TOP_LEVEL_TOOL_EXPORTS: dict[str, tuple[str, str]] = {
+    "submit_checkpoint": ("intent_claw.tools.checkpoint", "submit_checkpoint"),
+    "evaluation": ("intent_claw.tools.checkpoint", "evaluation"),
+    "eval_decision": ("intent_claw.tools.checkpoint", "eval_decision"),
+    "submit_report": ("intent_claw.tools.report", "submit_report"),
+}
+
+
+def _wrap_top_level_tool(fn: object) -> object:
+    """Mirror runtime builtins so imported async tools also work without await."""
+    if not inspect.iscoroutinefunction(fn):
+        return fn
+
+    wrapped = sync_variant(fn, name=getattr(fn, "__name__", "tool"))  # type: ignore[arg-type]
+    wrapped.__doc__ = getattr(fn, "__doc__", None)
+    return wrapped
+
+
+def _wrap_runtime_callable(fn: object) -> object:
+    """Bridge async namespace/toolset exports for python_exec sync callers."""
+    if inspect.iscoroutinefunction(fn):
+        wrapped = sync_variant(fn, name=getattr(fn, "__name__", "tool"))  # type: ignore[arg-type]
+        wrapped.__doc__ = getattr(fn, "__doc__", None)
+        return wrapped
+    return fn
+
+
+def _lookup_top_level_tool(name: str):
+    target = _TOP_LEVEL_TOOL_EXPORTS.get(name)
+    if target is None:
+        return None
+    module_name, attr_name = target
+    module = importlib.import_module(module_name)
+    return _wrap_top_level_tool(getattr(module, attr_name))
 
 
 class _ToolsetProxy:
@@ -39,8 +76,8 @@ class _ToolsetProxy:
         instance = self._ensure_instance()
         if instance is not None and self._toolset.obj is not None:
             bound = tool.func.__get__(instance, self._toolset.obj)
-            return tool.wrap_callable(bound, infra_type=self._infra_type)
-        return tool.wrap_callable(infra_type=self._infra_type)
+            return _wrap_runtime_callable(tool.wrap_callable(bound, infra_type=self._infra_type))
+        return _wrap_runtime_callable(tool.wrap_callable(infra_type=self._infra_type))
 
     def __dir__(self):
         return sorted(set(self._toolset.tools.keys()))
@@ -56,7 +93,7 @@ class _NamespaceProxy:
         # Single namespace-level tool
         if len(ns.tools) == 1 and not ns.toolsets:
             tool = next(iter(ns.tools.values()))
-            return tool.wrap_callable(infra_type=ns.infra_type or "")
+            return _wrap_runtime_callable(tool.wrap_callable(infra_type=ns.infra_type or ""))
         # Single toolset with a single tool matching the namespace name
         if not ns.tools and len(ns.toolsets) == 1:
             ts = next(iter(ns.toolsets.values()))
@@ -74,7 +111,7 @@ class _NamespaceProxy:
     def __getattr__(self, name: str):
         tool = self._namespace.tools.get(name)
         if tool is not None:
-            return tool.wrap_callable(infra_type=self._namespace.infra_type or "")
+            return _wrap_runtime_callable(tool.wrap_callable(infra_type=self._namespace.infra_type or ""))
         toolset = self._namespace.toolsets.get(name)
         if toolset is not None:
             return _ToolsetProxy(toolset, infra_type=self._namespace.infra_type or "")
@@ -193,6 +230,10 @@ def __getattr__(name: str):
     if name.startswith("_"):
         raise AttributeError(name)
 
+    exported = _lookup_top_level_tool(name)
+    if exported is not None:
+        return exported
+
     registry = get_registry()
 
     # 2. Fast path: check registry (pre-loaded entries)
@@ -213,5 +254,5 @@ def __getattr__(name: str):
 def __dir__():
     _ensure_loaded()
     registry = get_registry()
-    names = set(registry.list_namespaces())
+    names = set(registry.list_namespaces()) | set(_TOP_LEVEL_TOOL_EXPORTS.keys())
     return sorted(names)

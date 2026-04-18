@@ -137,6 +137,14 @@ class BlockingOutput(BaseModel):
 
     stdout: str = Field(default="", description="Captured stdout")
     stderr: str = Field(default="", description="Captured stderr")
+    instance_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Runtime instance this call executed against. Always populated on "
+            "return — echo it back as the `instance_id` argument to subsequent "
+            "python_exec calls to reuse variables and in-memory state."
+        ),
+    )
     result: Optional[Any] = Field(
         default=None,
         description="Value of last expression (auto-sanitized to JSON-safe types)",
@@ -190,3 +198,25 @@ class InstanceStatus(BaseModel):
     active: bool = Field(..., description="Whether an instance is active")
     message: str = Field(..., description="Status message")
     instance_id: Optional[str] = Field(None, description="Instance id")
+
+
+class InstanceInfo(BaseModel):
+    """Descriptive snapshot of a registered runtime instance."""
+
+    id: str = Field(..., description="Instance id (as returned by new_instance)")
+    description: str = Field(
+        default="",
+        description="Free-form description set at creation time, for humans/LLMs to tell instances apart",
+    )
+    busy: bool = Field(
+        default=False,
+        description="True while a python_exec cell is actively running on this instance",
+    )
+    job_count: int = Field(
+        default=0,
+        description="Number of live background jobs started via job_start()",
+    )
+    notebook_path: Optional[str] = Field(
+        default=None,
+        description="Optional .ipynb path this instance persists to",
+    )
