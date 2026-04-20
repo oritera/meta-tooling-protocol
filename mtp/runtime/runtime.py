@@ -1025,9 +1025,10 @@ class Instance(BaseModel):
     _exec_cwd_override: Path | None = PrivateAttr(default=None)
     _exec_lock: ThreadLock | None = PrivateAttr(default=None)
     _instance_id: str | None = PrivateAttr(default=None)
-    # Background jobs spawned by job_start(); cleaned up on close_instance.
-    _shell_jobs: dict[str, object] = PrivateAttr(default_factory=dict)
-    _shell_jobs_lock: ThreadLock | None = PrivateAttr(default=None)
+    # Ids of background jobs started by this instance (tracked for ownership
+    # and cleanup on close_instance). Actual Job objects live in the global
+    # registry in mtp.tools.builtins.job — see _cancel_owned_jobs().
+    _owned_jobs: set[str] = PrivateAttr(default_factory=set)
 
     def __init__(self, **data: object) -> None:
         super().__init__(**data)
@@ -1044,8 +1045,6 @@ class Instance(BaseModel):
         self._user_ns = dict(self._shell.user_ns)
         if self._exec_lock is None:
             self._exec_lock = threading.Lock()
-        if self._shell_jobs_lock is None:
-            self._shell_jobs_lock = threading.Lock()
         if self.notebook_path:
             self._load_notebook()
 
@@ -1081,8 +1080,8 @@ class Instance(BaseModel):
 
             instance.use("mtp")                                     # everything
             instance.use("mtp", toolsets=["builtin"])               # all builtins
-            instance.use("mtp", toolsets=["builtin"], tools=["job_run", "edit"])
-            instance.use("mtp", tools=["job_run"])                  # from any toolset
+            instance.use("mtp", toolsets=["builtin"], tools=["job_start", "edit"])
+            instance.use("mtp", tools=["job_start"])                # from any toolset
 
         Returns self for chaining.
         """
@@ -1196,57 +1195,34 @@ class Instance(BaseModel):
                 pass
             self._held_locks.discard(key)
 
-    # --- background job registry (scoped to this instance) ---------------
+    # --- background job ownership tracking --------------------------------
 
-    def register_job(self, job: object) -> None:
-        """Attach a background job to this instance.
+    def register_owned_job(self, job_id: str) -> None:
+        """Mark *job_id* as owned by this instance.
 
-        Jobs registered here are killed when the instance is closed. Called by
-        job_start(); external code should not call this directly.
+        The actual Job object lives in the process-level registry in
+        ``mtp.tools.builtins.job``. close_instance() will ask that module
+        to cancel all non-persistent jobs this instance owns.
         """
-        lock = self._shell_jobs_lock
-        if lock is None:
-            return
-        job_id = getattr(job, "job_id", None)
-        if not isinstance(job_id, str):
-            return
-        with lock:
-            self._shell_jobs[job_id] = job
+        self._owned_jobs.add(job_id)
 
-    def get_job(self, job_id: str) -> object | None:
-        lock = self._shell_jobs_lock
-        if lock is None:
-            return None
-        with lock:
-            return self._shell_jobs.get(job_id)
+    def drop_owned_job(self, job_id: str) -> None:
+        self._owned_jobs.discard(job_id)
 
-    def drop_job(self, job_id: str) -> None:
-        lock = self._shell_jobs_lock
-        if lock is None:
-            return
-        with lock:
-            self._shell_jobs.pop(job_id, None)
-
-    def list_jobs(self) -> list[object]:
-        lock = self._shell_jobs_lock
-        if lock is None:
-            return []
-        with lock:
-            return list(self._shell_jobs.values())
+    def owned_job_ids(self) -> list[str]:
+        return list(self._owned_jobs)
 
     def kill_all_jobs(self) -> None:
-        """Terminate every background job registered to this instance."""
-        for job in self.list_jobs():
-            close = getattr(job, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    pass
-        lock = self._shell_jobs_lock
-        if lock is not None:
-            with lock:
-                self._shell_jobs.clear()
+        """Cancel all non-persistent jobs owned by this instance.
+
+        Delegates to ``mtp.tools.builtins.job._cancel_owned_jobs``.
+        Persistent jobs remain in the registry to be read by other
+        instances.
+        """
+        from mtp.tools.builtins.job import _cancel_owned_jobs
+        owned = set(self._owned_jobs)
+        self._owned_jobs.clear()
+        _cancel_owned_jobs(self._instance_id or "<anonymous>", owned)
 
     def set_exec_cwd_override(self, cwd: Path | None) -> None:
         self._exec_cwd_override = cwd
@@ -1419,12 +1395,12 @@ class Instance(BaseModel):
                     # return so the caller (e.g. pydantic-ai CallToolsNode) can
                     # proceed. The detached thread will keep running in the
                     # executor — Python cannot kill it. For long-running
-                    # commands use job_start() + job_read() instead.
+                    # commands use job_start() + shell() / job_emit instead.
                     error = TimeoutError(
                         f"python_exec exceeded wall-clock timeout of {effective_timeout:.1f}s. "
                         f"The cell thread is detached and may still be running; "
-                        f"use job_start()/job_read() for long-running commands, "
-                        f"and new_instance() if subsequent calls misbehave."
+                        f"use job_start(shell('...')) or job_start(callable, ...) for "
+                        f"long-running work, and new_instance() if subsequent calls misbehave."
                     )
             except Exception as exc:
                 error = exc
@@ -1613,7 +1589,7 @@ def list_registered_instance_info() -> list["InstanceInfo"]:
     for inst_id, inst in items:
         lock = inst._exec_lock
         busy = bool(lock is not None and lock.locked())
-        job_count = len(inst._shell_jobs or {})
+        job_count = len(inst._owned_jobs)
         result.append(
             InstanceInfo(
                 id=inst_id,

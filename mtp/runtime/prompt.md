@@ -63,7 +63,7 @@ python_exec(code="data['items'].append('second')\ndata", instance_id=iid)
 new_instance(id="explore", description="scanning API surface")
 new_instance(id="build",   description="running tests/lints")
 python_exec(code="paths = glob('src/**/*.py')", instance_id="explore")
-python_exec(code="out = job_run('pytest -q')",    instance_id="build")
+python_exec(code="j = job_start(shell('pytest -q'))", instance_id="build")
 ```
 
 **Access Infra Tools:**

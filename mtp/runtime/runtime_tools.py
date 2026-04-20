@@ -51,7 +51,7 @@ class RuntimeTools:
 
         Variables persist across calls — define helpers in one call, use them later.
         Use print() for debug output. Assign to ``result`` to return data.
-        Tools like job_run(...) return structured objects (dict with stdout, stderr, returncode).
+        Background work uses job_start(...) — see the Job subsystem.
 
         `timeout` is a wall-clock budget in seconds (default 120). If the cell
         exceeds it, this call returns with a TimeoutError traceback; the cell

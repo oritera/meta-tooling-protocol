@@ -18,7 +18,7 @@ How to read this doc (for AI):
 - For python execution, just call python_exec(code=...) — instance is auto-created. Or create a named one with new_instance(id=..., description=...) and pass instance_id. Use list_instances() to inspect; close_instance(id) to release.
 - For infra tools, import from `mtp.tools` and pass arguments via keyword args.
 - By default, imports resolve from ~/.mtp/infra.yaml; set MTP_INFRA to use a local infra.yaml.
-- Use Instance.use("mtp", toolsets=["builtin"]) to register builtin tools (read, write, edit, job_run, job_start, etc.).
+- Use Instance.use("mtp", toolsets=["builtin"]) to register builtin tools (read, write, edit, job_start, shell, job_emit, etc.).
 - Use Instance.use("mtp", toolsets=["runtime"]) to register runtime tools (python_exec, heap_*, etc.).
 - Progressive discovery: use `help(tool_name)` to see detailed docs, `dir(tool_name)` to list methods.
 

@@ -4,19 +4,27 @@ I/O models for MTP runtime.
 
 from __future__ import annotations
 
-from typing import Any, Optional, List
+import threading
+import time
 import traceback
+from typing import Any, Literal, Optional, List
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, field_validator
 
 __all__ = [
     "BlockingInput",
     "BlockingOutput",
     "InstanceStatus",
+    "InstanceInfo",
+    "Job",
+    "JobBackend",
     "ToolCallTrace",
     "Traceback",
     "TracebackFrame",
 ]
+
+
+JobBackend = Literal["sync", "async"]
 
 
 class BlockingInput(BaseModel):
@@ -220,3 +228,107 @@ class InstanceInfo(BaseModel):
         default=None,
         description="Optional .ipynb path this instance persists to",
     )
+
+
+def _coerce_json_safe(v: object) -> object:
+    """Coerce a result value to something JSON-serializable (or its repr).
+
+    Used only for :class:`BlockingOutput`, which crosses MCP/HTTP boundaries.
+    Job objects hold raw Python references — callers format them themselves.
+    """
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_coerce_json_safe(item) for item in v]
+    if isinstance(v, dict):
+        return {str(k): _coerce_json_safe(val) for k, val in v.items()}
+    try:
+        import json
+        json.dumps(v)
+        return v
+    except (TypeError, ValueError):
+        return repr(v)
+
+
+class Job(BaseModel):
+    """In-memory asynchronous job — live, mutable, shared by reference.
+
+    Obtain via :func:`job_start` or :func:`job_get`. All ``job_*`` functions
+    return the *same instance* from the process-level registry (reference
+    equality). As the underlying task progresses, fields mutate in place:
+
+    - ``running`` flips to False on completion
+    - ``progress`` grows each time ``job_emit`` is called
+    - ``result`` / ``exception`` populate on completion
+    - ``finished_at`` set when the task exits
+    - ``cancelled`` / ``timed_out`` reflect control outcomes
+
+    ``progress``, ``result``, and ``exception`` hold **raw Python references**
+    — no JSON coercion, no repr flattening. Dicts stay dicts; exceptions keep
+    their ``__traceback__``; arbitrary objects round-trip unchanged.
+    """
+
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True,
+        validate_assignment=False,
+    )
+
+    # Identity
+    job_id: str = Field(..., description="Unique uuid hex")
+    alias: Optional[str] = Field(default=None, description="User-supplied id, if any")
+    backend: JobBackend = Field(..., description="sync = executor-threaded; async = native asyncio task")
+    kind: str = Field(..., description="Display kind: 'shell' | 'python' | 'async'")
+    target_name: str = Field(..., description="target.__name__ at start time")
+    description: str = Field(default="", description="Free-form note supplied at start")
+
+    # Ownership & lifecycle
+    owner_instance_id: str = Field(..., description="Instance that called job_start")
+    persistent: bool = Field(default=False, description="Survives owner close_instance")
+    started_at: float = Field(..., description="Unix timestamp of scheduling")
+    finished_at: Optional[float] = Field(
+        default=None, description="Unix timestamp when the task exited (mutates on completion)",
+    )
+
+    # Live state — mutated by the runner on bg_loop
+    running: bool = Field(default=True, description="True until the underlying task completes")
+    cancelled: bool = Field(default=False, description="True if job_cancel or watchdog fired")
+    timed_out: bool = Field(default=False, description="True if max_runtime exceeded")
+
+    # Live results — mutated on completion
+    result: Optional[Any] = Field(
+        default=None,
+        description=(
+            "target's return value (Python reference). None while running, "
+            "and None for shell/async jobs that implicitly return None."
+        ),
+    )
+    exception: Optional[BaseException] = Field(
+        default=None,
+        description="Raw BaseException with __traceback__ if target raised; None otherwise",
+    )
+    progress: list[Any] = Field(
+        default_factory=list,
+        description=(
+            "Values emitted via job_emit(). For shell jobs, entries look like "
+            "{'stream': 'stdout'|'stderr', 'chunk': str}. For python/async "
+            "jobs, entries are whatever the body passed to job_emit()."
+        ),
+    )
+
+    # Internal — not serialized
+    _task: Any = PrivateAttr(default=None)
+    _progress_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    _max_runtime: Optional[float] = PrivateAttr(default=None)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def runtime_seconds(self) -> float:
+        """Wall-clock seconds since start; freezes at ``finished_at`` on completion."""
+        end = self.finished_at if self.finished_at is not None else time.time()
+        return max(0.0, end - self.started_at)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def progress_count(self) -> int:
+        with self._progress_lock:
+            return len(self.progress)
