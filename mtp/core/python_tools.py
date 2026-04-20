@@ -129,13 +129,6 @@ def load_tools(
                 raise ValueError(f"Python tool '{entry.name}' must point to a .py file: {path}")
             module_name = _module_name(entry)
             if module_name in sys.modules:
-                if registry is not None:
-                    existing_module = sys.modules.pop(module_name)
-                    try:
-                        import_module(path, module_name, namespace_name=entry.name)
-                    except Exception:
-                        sys.modules[module_name] = existing_module
-                        raise
                 loaded.append(module_name)
                 continue
             import_module(path, module_name, namespace_name=entry.name)
