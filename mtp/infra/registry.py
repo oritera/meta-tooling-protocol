@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from mtp.core.markdown import md_section as _md_section, md_code as _md_code
 from mtp.infra.models import CmdInfra, McpInfra, OpenApiInfra, PythonInfra
 from mtp.runtime.runtime import ToolCallSpec, run_async_tool_call, run_sync_tool_call
+from mtp.types import InfraType
 
 __all__ = [
     "DocModel",
@@ -125,7 +126,7 @@ class ToolModel(BaseModel):
         parts = [part for part in (self.namespace, self.toolset, self.name) if part]
         return ".".join(parts)
 
-    def call_spec(self, *, infra_type: str = "") -> ToolCallSpec:
+    def call_spec(self, *, infra_type: InfraType = InfraType.NONE) -> ToolCallSpec:
         return ToolCallSpec(
             namespace=self.namespace,
             toolset=self.toolset,
@@ -138,7 +139,7 @@ class ToolModel(BaseModel):
         self,
         func: ToolCallable | None = None,
         *,
-        infra_type: str = "",
+        infra_type: InfraType = InfraType.NONE,
     ) -> ToolCallable:
         target = func or self.func
         spec = self.call_spec(infra_type=infra_type)
@@ -213,11 +214,11 @@ class NamespaceModel(BaseModel):
     toolsets: dict[str, ToolsetModel] = Field(default_factory=dict)
     tools: dict[str, ToolModel] = Field(default_factory=dict)
     docmodel: DocModel = Field(default_factory=DocModel)
-    infra_type: str | None = None
+    infra_type: InfraType | None = None
     infra_entry: PythonInfra | CmdInfra | McpInfra | OpenApiInfra | None = Field(default=None, exclude=True)
 
     def man(self, registry: "Registry | None" = None) -> str:
-        from mtp.infra.registry import registry as _default
+        from mtp.infra import registry as _default
         reg = registry or _default
 
         sections = [_md_section(1, self.name, self.docmodel.description)]
@@ -421,6 +422,43 @@ class Registry:
     def list_tools(self, namespace_name: str, toolset_name: str) -> list[str]:
         return list(self._namespaces[namespace_name].toolsets[toolset_name].tools.keys())
 
+    def describe_tools(self) -> list[dict[str, str]]:
+        """Return serializable tool metadata from this registry."""
+        tools: list[dict[str, str]] = []
+        for namespace_name in sorted(self._namespaces):
+            namespace = self._namespaces[namespace_name]
+
+            for tool_name in sorted(namespace.tools):
+                tool = namespace.tools[tool_name]
+                tools.append({
+                    "namespace": namespace.name,
+                    "namespace_description": namespace.docmodel.description,
+                    "toolset": "",
+                    "toolset_description": "",
+                    "name": tool.name,
+                    "qualified_name": tool.qualified_name,
+                    "description": tool.description,
+                    "signature": tool.signature,
+                    "type": namespace.infra_type or "",
+                })
+
+            for toolset_name in sorted(namespace.toolsets):
+                toolset = namespace.toolsets[toolset_name]
+                for tool_name in sorted(toolset.tools):
+                    tool = toolset.tools[tool_name]
+                    tools.append({
+                        "namespace": namespace.name,
+                        "namespace_description": namespace.docmodel.description,
+                        "toolset": toolset.name,
+                        "toolset_description": toolset.docmodel.description,
+                        "name": tool.name,
+                        "qualified_name": tool.qualified_name,
+                        "description": tool.description,
+                        "signature": tool.signature,
+                        "type": namespace.infra_type or "",
+                    })
+        return tools
+
     def register_mcp(self, name: str, entry: McpInfra) -> None:
         """Register an MCP infra entry by name."""
         self._register_infra_namespace(
@@ -461,7 +499,7 @@ class Registry:
         self,
         name: str,
         *,
-        infra_type: str,
+        infra_type: InfraType,
         entry: PythonInfra | CmdInfra | McpInfra | OpenApiInfra,
         description: str | None = None,
     ) -> None:
@@ -520,4 +558,4 @@ class Registry:
         return filtered
 
 
-registry = Registry()
+_default_registry = Registry()

@@ -7,7 +7,9 @@ from __future__ import annotations
 import threading
 import time
 import traceback
-from typing import Any, Literal, Optional, List
+import asyncio
+import concurrent.futures
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, field_validator
 
@@ -45,11 +47,11 @@ class BlockingInput(BaseModel):
 
     code: str = Field(..., description="Python code to execute")
     timeout: int = Field(30, description="Execution timeout (seconds)")
-    notebook_path: Optional[str] = Field(
+    notebook_path: str | None = Field(
         None,
         description="Path to persist outputs as an .ipynb notebook",
     )
-    instance_id: Optional[str] = Field(
+    instance_id: str | None = Field(
         None,
         description="Explicit runtime instance id returned by new_instance()",
     )
@@ -64,9 +66,9 @@ class TracebackFrame(BaseModel):
     """代表调用栈中的一层"""
 
     filename: str
-    lineno: Optional[int]
+    lineno: int | None
     name: str
-    line: Optional[str] = ""
+    line: str | None = ""
 
 
 class Traceback(BaseModel):
@@ -74,12 +76,12 @@ class Traceback(BaseModel):
 
     exc_type: str = Field(..., description="Exception type name, e.g. 'ValueError'")
     exc_value: str = Field(..., description="Exception message")
-    frames: List[TracebackFrame] = Field(default_factory=list)
+    frames: list[TracebackFrame] = Field(default_factory=list)
 
     @classmethod
     def from_exception(cls, exc: BaseException) -> "Traceback":
         tb = exc.__traceback__
-        frames: List[TracebackFrame] = []
+        frames: list[TracebackFrame] = []
         if tb is not None:
             extracted = traceback.extract_tb(tb)
             frames = [
@@ -119,9 +121,9 @@ class ToolCallTrace(BaseModel):
     tool_name: str = Field(default="", description="Tool name")
     qualified_name: str = Field(default="", description="Qualified tool name")
     infra_type: str = Field(default="", description="Infra type")
-    args: list[Any] = Field(default_factory=list, description="Positional arguments snapshot")
-    kwargs: dict[str, Any] = Field(default_factory=dict, description="Keyword arguments snapshot")
-    result: Any | None = Field(default=None, description="Result snapshot")
+    args: list[object] = Field(default_factory=list, description="Positional arguments snapshot")
+    kwargs: dict[str, object] = Field(default_factory=dict, description="Keyword arguments snapshot")
+    result: object | None = Field(default=None, description="Result snapshot")
     error: str = Field(default="", description="Error summary")
     duration_ms: int = Field(default=0, description="Execution duration in milliseconds")
 
@@ -145,7 +147,7 @@ class BlockingOutput(BaseModel):
 
     stdout: str = Field(default="", description="Captured stdout")
     stderr: str = Field(default="", description="Captured stderr")
-    instance_id: Optional[str] = Field(
+    instance_id: str | None = Field(
         default=None,
         description=(
             "Runtime instance this call executed against. Always populated on "
@@ -153,7 +155,7 @@ class BlockingOutput(BaseModel):
             "python_exec calls to reuse variables and in-memory state."
         ),
     )
-    result: Optional[Any] = Field(
+    result: object | None = Field(
         default=None,
         description="Value of last expression (auto-sanitized to JSON-safe types)",
     )
@@ -180,7 +182,7 @@ class BlockingOutput(BaseModel):
         default_factory=list,
         description="Inner MTP tool call traces collected during execution",
     )
-    traceback: Optional[Traceback] = Field(None, description="Error traceback")
+    traceback: Traceback | None = Field(None, description="Error traceback")
 
     def __repr__(self) -> str:
         if self.traceback:
@@ -205,7 +207,7 @@ class InstanceStatus(BaseModel):
 
     active: bool = Field(..., description="Whether an instance is active")
     message: str = Field(..., description="Status message")
-    instance_id: Optional[str] = Field(None, description="Instance id")
+    instance_id: str | None = Field(None, description="Instance id")
 
 
 class InstanceInfo(BaseModel):
@@ -224,7 +226,7 @@ class InstanceInfo(BaseModel):
         default=0,
         description="Number of live background jobs started via job_start()",
     )
-    notebook_path: Optional[str] = Field(
+    notebook_path: str | None = Field(
         default=None,
         description="Optional .ipynb path this instance persists to",
     )
@@ -275,7 +277,7 @@ class Job(BaseModel):
 
     # Identity
     job_id: str = Field(..., description="Unique uuid hex")
-    alias: Optional[str] = Field(default=None, description="User-supplied id, if any")
+    alias: str | None = Field(default=None, description="User-supplied id, if any")
     backend: JobBackend = Field(..., description="sync = executor-threaded; async = native asyncio task")
     kind: str = Field(..., description="Display kind: 'shell' | 'python' | 'async'")
     target_name: str = Field(..., description="target.__name__ at start time")
@@ -285,7 +287,7 @@ class Job(BaseModel):
     owner_instance_id: str = Field(..., description="Instance that called job_start")
     persistent: bool = Field(default=False, description="Survives owner close_instance")
     started_at: float = Field(..., description="Unix timestamp of scheduling")
-    finished_at: Optional[float] = Field(
+    finished_at: float | None = Field(
         default=None, description="Unix timestamp when the task exited (mutates on completion)",
     )
 
@@ -295,18 +297,18 @@ class Job(BaseModel):
     timed_out: bool = Field(default=False, description="True if max_runtime exceeded")
 
     # Live results — mutated on completion
-    result: Optional[Any] = Field(
+    result: object | None = Field(
         default=None,
         description=(
             "target's return value (Python reference). None while running, "
             "and None for shell/async jobs that implicitly return None."
         ),
     )
-    exception: Optional[BaseException] = Field(
+    exception: BaseException | None = Field(
         default=None,
         description="Raw BaseException with __traceback__ if target raised; None otherwise",
     )
-    progress: list[Any] = Field(
+    progress: list[object] = Field(
         default_factory=list,
         description=(
             "Values emitted via job_emit(). For shell jobs, entries look like "
@@ -315,10 +317,9 @@ class Job(BaseModel):
         ),
     )
 
-    # Internal — not serialized
-    _task: Any = PrivateAttr(default=None)
+    _task: asyncio.Task[object] | concurrent.futures.Future[object] | None = PrivateAttr(default=None)
     _progress_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
-    _max_runtime: Optional[float] = PrivateAttr(default=None)
+    _max_runtime: float | None = PrivateAttr(default=None)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

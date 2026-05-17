@@ -17,8 +17,8 @@ from mtp.infra.registry import (
     iter_infra_namespaces,
     NamespaceModel,
     Registry,
-    registry,
 )
+from mtp.infra import registry
 from mtp.core.markdown import md_section as _md_section, md_code as _md_code
 from mtp.core.openapi_doc import (
     InfraToolDoc,
@@ -110,6 +110,83 @@ def _ensure_registry_loaded(
     elif registry_override is None:
         load_all(None, registry=resolved)
     return resolved
+
+
+def _export_scope_error(namespace_name: str, toolset_name: str | None, tool_name: str) -> str:
+    name = ".".join(part for part in (namespace_name, toolset_name or "", tool_name) if part)
+    return f"Tool '{name}' is not available in the active tool scope"
+
+
+def _resolve_exported_tool(
+    namespace_name: str,
+    toolset_name: str | None,
+    tool_name: str,
+):
+    from mtp.infra import get_registry
+    from mtp.runtime import ToolCallBlockedError
+
+    registry = get_registry()
+    namespace_model = registry.get_namespace(namespace_name)
+    tool_model = None
+    if namespace_model is not None:
+        if toolset_name:
+            toolset_model = namespace_model.toolsets.get(toolset_name)
+            if toolset_model is not None:
+                tool_model = toolset_model.tools.get(tool_name)
+        else:
+            tool_model = namespace_model.tools.get(tool_name)
+            if tool_model is None:
+                for toolset_model in namespace_model.toolsets.values():
+                    tool_model = toolset_model.tools.get(tool_name)
+                    if tool_model is not None:
+                        break
+    if tool_model is None:
+        raise ToolCallBlockedError(_export_scope_error(namespace_name, toolset_name, tool_name))
+    return tool_model, namespace_model.infra_type or ""
+
+
+def _copy_tool_attrs(target: ToolCallable, source: ToolCallable) -> ToolCallable:
+    target.__tool_name__ = source.__tool_name__
+    target.__is_tool__ = source.__is_tool__
+    target.__is_async__ = source.__is_async__
+    target.__docmodel__ = source.__docmodel__
+    target.__doc__ = source.__doc__
+    target.man = source.man
+    return target
+
+
+def _exported_tool_callable(
+    raw: ToolCallable,
+    *,
+    namespace_name: str,
+    toolset_name: str | None,
+    tool_name: str,
+    is_async: bool,
+) -> ToolCallable:
+    from functools import wraps
+
+    if is_async:
+        @wraps(raw)
+        async def _async_export(*args: object, **kwargs: object) -> object:
+            tool_model, infra_type = _resolve_exported_tool(
+                namespace_name,
+                toolset_name,
+                tool_name,
+            )
+            return await tool_model.wrap_callable(raw, infra_type=infra_type)(*args, **kwargs)
+
+        return _copy_tool_attrs(_async_export, raw)
+
+    @wraps(raw)
+    def _sync_export(*args: object, **kwargs: object) -> object:
+        tool_model, infra_type = _resolve_exported_tool(
+            namespace_name,
+            toolset_name,
+            tool_name,
+        )
+        return tool_model.wrap_callable(raw, infra_type=infra_type)(*args, **kwargs)
+
+    return _copy_tool_attrs(_sync_export, raw)
 
 
 def doc(
@@ -329,7 +406,10 @@ def namespace(
         if parent_module:
             parent_ns = getattr(parent_module, "__namespace__", None)  # set by @namespace decorator
 
-    full_name = f"{parent_ns}.{name}" if parent_ns else name
+    if parent_ns and (name == parent_ns or name.startswith(f"{parent_ns}.")):
+        full_name = name
+    else:
+        full_name = f"{parent_ns}.{name}" if parent_ns else name
     current_module = _sys.modules[caller_module]
     current_module.__namespace__ = full_name
     resolved_registry = _resolve_registry(_registry)
@@ -352,14 +432,30 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
             self.__doc__ = func.__doc__
             self.__tool_name__ = func.__tool_name__
             self.__is_tool__ = func.__is_tool__
+            self.__is_async__ = func.__is_async__
             self.__docmodel__ = func.__docmodel__
             self.man = func.man
 
         def __call__(self, *a: object, **k: object) -> object:
-            return self._func(*a, **k)
+            exported = self._export(self._func)
+            return exported(*a, **k)
 
         def __get__(self, instance: object, owner: type) -> object:
-            return self._func.__get__(instance, owner)
+            bound = self._func.__get__(instance, owner)
+            return self._export(bound)
+
+        def _export(self, func: ToolCallable) -> ToolCallable:
+            namespace_name = getattr(self, "__namespace_name__", "")
+            toolset_name = getattr(self, "__toolset_name__", None)
+            if not namespace_name:
+                return func
+            return _exported_tool_callable(
+                func,
+                namespace_name=namespace_name,
+                toolset_name=toolset_name,
+                tool_name=self.__tool_name__,
+                is_async=self.__is_async__,
+            )
 
         def __set_name__(self, owner, name: str) -> None:
             if "<locals>" in self.__qualname__:
@@ -397,6 +493,8 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
             resolved_registry.register_toolset(namespace_name, toolset_name, owner)
             resolved_registry.register_tool(namespace_name, toolset_name, self._func.__tool_name__, self._func)
             owner.man = classmethod(lambda c: resolved_registry.get_toolset(namespace_name, toolset_name).man())
+            self.__namespace_name__ = namespace_name
+            self.__toolset_name__ = toolset_name
 
     def wrap(func: ToolCallable):
         tool_name = name or func.__name__
@@ -433,7 +531,13 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
                 resolved_toolset = toolset or getattr(module, "__toolset__", None) or module.__name__.split(".")[-1]  # set by toolset()
                 resolved_registry.register_toolset(namespace_name, resolved_toolset, None)
                 resolved_registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
-                return wrapped
+                return _exported_tool_callable(
+                    wrapped,
+                    namespace_name=namespace_name,
+                    toolset_name=resolved_toolset,
+                    tool_name=tool_name,
+                    is_async=wrapped.__is_async__,
+                )
             namespace_name = cast(str, namespace_name)
             resolved_toolset = toolset or getattr(module, "__toolset__", None)  # set by toolset()
             if resolved_toolset:
@@ -441,7 +545,13 @@ def tool(name: str | None = None, desc: str | None = None, *, toolset: str | Non
                 resolved_registry.register_tool(namespace_name, resolved_toolset, tool_name, wrapped)
             else:
                 resolved_registry.register_namespace_tool(namespace_name, tool_name, wrapped)
-            return wrapped
+            return _exported_tool_callable(
+                wrapped,
+                namespace_name=namespace_name,
+                toolset_name=resolved_toolset,
+                tool_name=tool_name,
+                is_async=wrapped.__is_async__,
+            )
         return _ToolDescriptor(wrapped)
 
     if callable(name) and desc is None and not isinstance(name, str):

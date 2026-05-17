@@ -1,10 +1,8 @@
 """
-Infra configuration and manager helpers (infra.yaml).
+Infra configuration and registry resolution.
 
-Configuration models (InfraManager, McpInfra, etc.) live in ``mtp.infra.models``.
-Tool hierarchy models (Registry, DocModel, etc.) live in ``mtp.infra.registry``.
-This module provides runtime helpers: registry switching, context-local registries,
-and infra overrides.
+Resolution chain: context registry (per-workspace) → default registry (MTP CLI fallback).
+Workspace code should always set a context registry via set_context_registry().
 """
 
 from __future__ import annotations
@@ -12,18 +10,18 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 
 from .models import InfraManager, load_infra
-from .registry import Registry, registry as _default_registry
+from .registry import Registry, _default_registry
 
 __all__ = [
     "registry",
     "get_registry",
+    "get_context_registry",
     "set_context_registry",
     "reset_context_registry",
     "get_infra",
 ]
 
-_DEFAULT_REGISTRY = _default_registry
-registry: Registry = _DEFAULT_REGISTRY
+registry: Registry = _default_registry
 
 # ── Per-context registry (async-safe, workspace isolation) ─────────────
 _context_registry: ContextVar[Registry | None] = ContextVar(
@@ -47,6 +45,11 @@ def get_registry() -> Registry:
     if ctx is not None:
         return ctx
     return registry
+
+
+def get_context_registry() -> Registry | None:
+    """Return the explicitly active context registry, if one is set."""
+    return _context_registry.get()
 
 
 def get_infra() -> InfraManager:

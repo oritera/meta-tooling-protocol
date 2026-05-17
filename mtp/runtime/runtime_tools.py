@@ -6,8 +6,6 @@ Import this module to register mtp.runtime tools for docs and in-process use.
 
 from __future__ import annotations
 
-from typing import Any, Optional
-
 from mtp.core.docgen import namespace, tool, toolset
 from mtp.infra import get_registry
 from .io import BlockingOutput, InstanceInfo
@@ -44,8 +42,8 @@ class RuntimeTools:
         self,
         code: str,
         timeout: float | None = 120.0,
-        notebook_path: Optional[str] = None,
-        instance_id: Optional[str] = None,
+        notebook_path: str | None = None,
+        instance_id: str | None = None,
     ) -> BlockingOutput:
         """Execute Python code in a persistent IPython session and return stdout/stderr/result.
 
@@ -78,7 +76,7 @@ class RuntimeTools:
         )
 
     @tool()
-    def heap_get(self, key: str, default: Any = None, lock: bool = False) -> Any:
+    def heap_get(self, key: str, default: object = None, lock: bool = False) -> object:
         """Get a value from the shared heap. The heap is persistent state shared across all nodes.
 
         Small data (< 2 KB) can be stored directly. For large results, persist via
@@ -91,7 +89,7 @@ class RuntimeTools:
         return heap_get(key, default=default, lock=lock)
 
     @tool()
-    def heap_set(self, key: str, value: Any, description: str = "") -> Any:
+    def heap_set(self, key: str, value: object, description: str = "") -> object:
         """Set a value in the shared heap. The heap is persistent state shared across all nodes.
 
         Provide a short description so other nodes understand the value's purpose.
@@ -160,9 +158,9 @@ class RuntimeTools:
     @tool()
     def new_instance(
         self,
-        id: Optional[str] = None,
+        id: str | None = None,
         description: str = "",
-        notebook_path: Optional[str] = None,
+        notebook_path: str | None = None,
     ) -> str:
         """Create a new runtime instance and return its instance id.
 
@@ -190,7 +188,7 @@ class RuntimeTools:
         )
 
     @tool()
-    def close_instance(self, instance_id: Optional[str] = None) -> bool:
+    def close_instance(self, instance_id: str | None = None) -> bool:
         """Close a runtime instance and release any held locks.
 
         Examples:
@@ -212,7 +210,7 @@ class RuntimeTools:
         return list_registered_instance_info()
 
     @tool()
-    def get_global_heap(self) -> dict[str, Any]:
+    def get_global_heap(self) -> dict[str, object]:
         """Get the global heap object.
 
         Examples:

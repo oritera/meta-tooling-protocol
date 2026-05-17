@@ -19,7 +19,7 @@ import threading
 from contextvars import ContextVar, Token
 from collections.abc import Awaitable, Callable
 from time import perf_counter
-from typing import TypeAlias, TypeVar, overload
+from typing import TYPE_CHECKING, TypeAlias, TypeVar, overload
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -29,6 +29,10 @@ import nbformat
 from nbformat.notebooknode import NotebookNode
 
 from .io import BlockingOutput, InstanceInfo, ToolCallTrace, Traceback
+from mtp.types import InfraType
+
+if TYPE_CHECKING:
+    from mtp.infra.registry import Registry
 
 __all__ = [
     "Instance",
@@ -59,6 +63,8 @@ __all__ = [
     "invoke_exec_hook_sync",
     "run_async_tool_call",
     "run_sync_tool_call",
+    "current_tool_call_spec",
+    "current_tool_call_stack",
     "Token",
 ]
 
@@ -67,6 +73,8 @@ NotebookData: TypeAlias = dict[str, object]
 ExecHookPayload: TypeAlias = dict[str, object]
 ExecHookResult: TypeAlias = dict[str, object] | None
 ExecHook: TypeAlias = Callable[[str, ExecHookPayload], ExecHookResult | Awaitable[ExecHookResult]]
+
+from mtp.runtime.hook_payloads import MtpToolCallAfterPayload, MtpToolCallPayload
 ThreadLock: TypeAlias = type(threading.Lock())
 ThreadRLock: TypeAlias = type(threading.RLock())
 T = TypeVar("T")
@@ -76,6 +84,7 @@ _current_instance: ContextVar[Instance | None] = ContextVar("mtp_instance", defa
 _current_exec_cwd: ContextVar[str | None] = ContextVar("mtp_exec_cwd", default=None)
 _tool_trace_buffer: ContextVar[list[ToolCallTrace] | None] = ContextVar("mtp_tool_trace_buffer", default=None)
 _tool_call_stack: ContextVar[tuple[str, ...]] = ContextVar("mtp_tool_call_stack", default=())
+_tool_call_spec_stack: ContextVar[tuple["ToolCallSpec", ...]] = ContextVar("mtp_tool_call_spec_stack", default=())
 _global_heap: dict[str, HeapValue] = {}
 _heap_descriptions: dict[str, str] = {}
 _heap_locks: dict[str, ThreadLock] = {}
@@ -105,7 +114,7 @@ class ToolCallSpec:
     tool_name: str
     toolset: str = ""
     qualified_name: str = ""
-    infra_type: str = ""
+    infra_type: InfraType = InfraType.NONE
 
     @classmethod
     def from_parts(
@@ -114,7 +123,7 @@ class ToolCallSpec:
         namespace: str,
         tool_name: str,
         toolset: str = "",
-        infra_type: str = "",
+        infra_type: InfraType = InfraType.NONE,
     ) -> "ToolCallSpec":
         parts = [part for part in (namespace, toolset, tool_name) if part]
         return cls(
@@ -137,6 +146,7 @@ class _ToolCallScope:
     started_at: float
     result_limit: int | None
     token: Token
+    spec_token: Token
 
 
 def _lock_for(key: str) -> ThreadLock:
@@ -406,15 +416,17 @@ def _code_assigns_name(code: str, target_name: str) -> bool:
     return False
 
 
-def _begin_tool_trace() -> tuple[Token, Token]:
+def _begin_tool_trace() -> tuple[Token, Token, Token]:
     trace_token = _tool_trace_buffer.set([])
     stack_token = _tool_call_stack.set(())
-    return trace_token, stack_token
+    spec_stack_token = _tool_call_spec_stack.set(())
+    return trace_token, stack_token, spec_stack_token
 
 
-def _end_tool_trace(tokens: tuple[Token, Token]) -> list[ToolCallTrace]:
-    trace_token, stack_token = tokens
+def _end_tool_trace(tokens: tuple[Token, Token, Token]) -> list[ToolCallTrace]:
+    trace_token, stack_token, spec_stack_token = tokens
     trace = _tool_trace_buffer.get() or []
+    _tool_call_spec_stack.reset(spec_stack_token)
     _tool_call_stack.reset(stack_token)
     _tool_trace_buffer.reset(trace_token)
     return trace
@@ -428,6 +440,7 @@ def _begin_tool_call(
     stack = _tool_call_stack.get()
     call_id = uuid4().hex
     token = _tool_call_stack.set((*stack, call_id))
+    spec_token = _tool_call_spec_stack.set((*_tool_call_spec_stack.get(), spec))
     args_snapshot, kwargs_snapshot = _snapshot_call_args(args, kwargs)
     return _ToolCallScope(
         call_id=call_id,
@@ -439,6 +452,7 @@ def _begin_tool_call(
         started_at=perf_counter(),
         result_limit=_default_tool_result_limit(),
         token=token,
+        spec_token=spec_token,
     )
 
 
@@ -464,11 +478,23 @@ def _finish_tool_call(
         error=error,
         duration_ms=duration_ms,
     )
+    _tool_call_spec_stack.reset(scope.spec_token)
     _tool_call_stack.reset(scope.token)
     trace = _tool_trace_buffer.get()
     if trace is not None:
         trace.append(record)
     return record
+
+
+def current_tool_call_stack() -> tuple[ToolCallSpec, ...]:
+    """Return the active MTP tool call stack for the current runtime context."""
+    return _tool_call_spec_stack.get()
+
+
+def current_tool_call_spec() -> ToolCallSpec | None:
+    """Return the innermost active MTP tool call, if any."""
+    stack = _tool_call_spec_stack.get()
+    return stack[-1] if stack else None
 
 
 def _tool_hook_payload(
@@ -477,8 +503,9 @@ def _tool_hook_payload(
     result: object | None = None,
     error: str = "",
     duration_ms: int | None = None,
-) -> dict[str, object]:
-    payload: dict[str, object] = {
+) -> MtpToolCallPayload | MtpToolCallAfterPayload:
+    exec_cwd = get_exec_cwd()
+    payload: MtpToolCallPayload = {
         "call_id": scope.call_id,
         "parent_call_id": scope.parent_call_id,
         "call_depth": scope.depth,
@@ -487,17 +514,26 @@ def _tool_hook_payload(
         "tool_name": scope.spec.tool_name,
         "qualified_name": scope.spec.qualified_name,
         "infra_type": scope.spec.infra_type,
+        "cwd": str(exec_cwd) if exec_cwd is not None else "",
         "args": list(scope.args_snapshot),
         "kwargs": dict(scope.kwargs_snapshot),
     }
-    exec_cwd = get_exec_cwd()
-    if exec_cwd is not None:
-        payload["cwd"] = str(exec_cwd)
     if result is not None or error:
-        payload["result"] = _snapshot_tool_result(result, scope.result_limit)
-        payload["error"] = error
+        after: MtpToolCallAfterPayload = {
+            **payload,
+            "result": _snapshot_tool_result(result, scope.result_limit),
+            "error": error,
+            "duration_ms": duration_ms or 0,
+        }
+        return after
     if duration_ms is not None:
-        payload["duration_ms"] = duration_ms
+        after = {
+            **payload,
+            "result": None,
+            "error": error,
+            "duration_ms": duration_ms,
+        }
+        return after
     return payload
 
 
@@ -529,7 +565,7 @@ def _python_exec_tool_spec(toolset: str, tool_name: str) -> ToolCallSpec:
         namespace="python_exec",
         toolset=toolset,
         tool_name=tool_name,
-        infra_type="python",
+        infra_type=InfraType.PYTHON,
     )
 
 
@@ -790,6 +826,51 @@ def _apply_tool_hook_overrides(
     return next_args, next_kwargs
 
 
+def _context_allows_tool_call(spec: ToolCallSpec) -> bool:
+    """Return whether *spec* is visible in the active context registry.
+
+    A context registry is an explicit tool surface. When it is active, stale
+    wrappers imported from previously loaded Python modules must not bypass it.
+    """
+    if spec.namespace == "python_exec":
+        return True
+
+    instance = get_instance()
+    blocked_names = instance._blocked_tool_names if instance is not None else set()
+    if spec.tool_name in blocked_names:
+        return False
+
+    from mtp.infra import get_context_registry
+
+    registry = get_context_registry()
+    if registry is None:
+        return True
+
+    namespace = registry.get_namespace(spec.namespace)
+    if namespace is None:
+        return False
+
+    if spec.toolset:
+        toolset = namespace.toolsets.get(spec.toolset)
+        return toolset is not None and spec.tool_name in toolset.tools
+
+    if spec.tool_name in namespace.tools:
+        return True
+    if any(spec.tool_name in toolset.tools for toolset in namespace.toolsets.values()):
+        return True
+
+    return namespace.infra_type in {"mcp", "openapi", "grpc"} and namespace.infra_entry is not None
+
+
+def _context_tool_scope_error(spec: ToolCallSpec) -> str | None:
+    if _context_allows_tool_call(spec):
+        return None
+    name = spec.qualified_name or ".".join(
+        part for part in (spec.namespace, spec.toolset, spec.tool_name) if part
+    )
+    return f"Tool '{name}' is not available in the active tool scope"
+
+
 async def invoke_exec_hook(event: str, payload: ExecHookPayload) -> ExecHookResult:
     instance = get_instance()
     if instance is None or instance.exec_hook is None:
@@ -815,6 +896,10 @@ async def run_async_tool_call(
 
     scope = _begin_tool_call(spec, args, kwargs)
     try:
+        scope_error = _context_tool_scope_error(spec)
+        if scope_error is not None:
+            _finish_tool_call(scope, error=f"blocked: {scope_error}")
+            raise ToolCallBlockedError(scope_error)
         before = await invoke_exec_hook("before_mtp_tool_call", _tool_hook_payload(scope))
         if before and before.get("action") == "block":
             reason = str(before.get("reason", "blocked by hook"))
@@ -864,6 +949,10 @@ def run_sync_tool_call(
 
     scope = _begin_tool_call(spec, args, kwargs)
     try:
+        scope_error = _context_tool_scope_error(spec)
+        if scope_error is not None:
+            _finish_tool_call(scope, error=f"blocked: {scope_error}")
+            raise ToolCallBlockedError(scope_error)
         before = invoke_exec_hook_sync("before_mtp_tool_call", _tool_hook_payload(scope))
         if before and before.get("action") == "block":
             reason = str(before.get("reason", "blocked by hook"))
@@ -911,9 +1000,7 @@ def _current_heap_descriptions() -> dict[str, str]:
     """Return active heap description map."""
     inst = _current_instance.get()
     if inst is not None:
-        if not hasattr(inst, "_heap_descriptions"):
-            inst._heap_descriptions: dict[str, str] = {}  # type: ignore[attr-defined]
-        return inst._heap_descriptions  # type: ignore[attr-defined]
+        return inst._heap_descriptions
     return _heap_descriptions
 
 
@@ -1005,7 +1092,7 @@ def heap_try_lock(key: str) -> bool:
 class Instance(BaseModel):
     """Runtime instance for mtp."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     heap: dict[str, HeapValue] = Field(default_factory=dict)
     builtins: dict[str, object] = Field(default_factory=dict, exclude=True)
@@ -1017,6 +1104,9 @@ class Instance(BaseModel):
     notebook_path: str | None = Field(default=None, exclude=True)
     tool_result_limit: int | None = Field(default=_DEFAULT_TOOL_RESULT_LIMIT, exclude=True)
     exec_hook: ExecHook | None = Field(default=None, exclude=True)
+    session_id: str | None = Field(default=None, exclude=True)
+    notebook_mode: str = Field(default="session", exclude=True)
+    serialize_exec: bool = Field(default=False, exclude=True)
     _shell: InteractiveShell | None = PrivateAttr(default=None)
     _notebook: NotebookNode | None = PrivateAttr(default=None)
     _held_locks: set[str] = PrivateAttr(default_factory=set)
@@ -1025,6 +1115,11 @@ class Instance(BaseModel):
     _exec_cwd_override: Path | None = PrivateAttr(default=None)
     _exec_lock: ThreadLock | None = PrivateAttr(default=None)
     _instance_id: str | None = PrivateAttr(default=None)
+    _context_registry: Registry | None = PrivateAttr(default=None)
+    _blocked_tool_names: set[str] = PrivateAttr(default_factory=set)
+    _heap_descriptions: dict[str, str] = PrivateAttr(default_factory=dict)
+    _aide_tool_services: object | None = PrivateAttr(default=None)
+    _intent_runtime_context: object | None = PrivateAttr(default=None)
     # Ids of background jobs started by this instance (tracked for ownership
     # and cleanup on close_instance). Actual Job objects live in the global
     # registry in mtp.tools.builtins.job — see _cancel_owned_jobs().
@@ -1035,9 +1130,6 @@ class Instance(BaseModel):
         if "heap" not in data or data.get("heap") is None:
             self.heap = _global_heap
         self.register_builtin("doc", _mtp_doc)
-        cwd = str(Path.cwd())
-        if cwd not in sys.path:
-            sys.path.insert(0, cwd)
         if self._shell is None:
             self._shell = InteractiveShell()
         # Enable autoawait so `await` works inside cells
@@ -1110,7 +1202,7 @@ class Instance(BaseModel):
             for t_name, t_model in ns.tools.items():
                 if tools_set is not None and t_name not in tools_set:
                     continue
-                wrapped = t_model.wrap_callable(infra_type=ns.infra_type or "")
+                wrapped = t_model.wrap_callable(infra_type=ns.infra_type or InfraType.NONE)
                 wrapped = self._ensure_sync_builtin(wrapped)
                 self.builtins.setdefault(t_name, wrapped)
 
@@ -1131,7 +1223,7 @@ class Instance(BaseModel):
                         inst = cls()
                         toolset_instances[cls] = inst
                     func = func.__get__(inst, cls)
-                wrapped = t_model.wrap_callable(func, infra_type=ns.infra_type or "")
+                wrapped = t_model.wrap_callable(func, infra_type=ns.infra_type or InfraType.NONE)
                 wrapped = self._ensure_sync_builtin(wrapped)
                 self.builtins.setdefault(t_name, wrapped)
 
@@ -1363,6 +1455,9 @@ class Instance(BaseModel):
             saved_ns = shell.user_ns
             exec_cwd = self._exec_cwd_override or get_exec_cwd()
             exec_cwd_str = str(exec_cwd) if exec_cwd is not None else None
+            from mtp.infra import get_context_registry
+
+            context_registry = get_context_registry() or self._context_registry
             shell.user_ns = self._user_ns
             try:
                 # Run the cell in a worker thread so sync tools called from
@@ -1379,7 +1474,11 @@ class Instance(BaseModel):
                 # running in the ThreadPoolExecutor until it exits on its own.
                 cell_task = asyncio.create_task(
                     asyncio.to_thread(
-                        self._run_cell_in_thread, shell, code, exec_cwd_str
+                        self._run_cell_in_thread,
+                        shell,
+                        code,
+                        exec_cwd_str,
+                        context_registry,
                     )
                 )
                 done, _pending = await asyncio.wait(
@@ -1451,6 +1550,7 @@ class Instance(BaseModel):
         shell: "InteractiveShell",
         code: str,
         exec_cwd_str: str | None,
+        context_registry: object | None,
     ) -> tuple:
         """Execute a cell synchronously in a worker thread.
 
@@ -1462,7 +1562,13 @@ class Instance(BaseModel):
 
         original_cwd: str | None = None
         added_sys_path = False
+        instance_token = _current_instance.set(self)
+        registry_token = None
         try:
+            if context_registry is not None:
+                from mtp.infra import set_context_registry
+
+                registry_token = set_context_registry(context_registry)
             if exec_cwd_str:
                 original_cwd = os.getcwd()
                 os.chdir(exec_cwd_str)
@@ -1490,6 +1596,11 @@ class Instance(BaseModel):
                     pass
             if original_cwd is not None:
                 os.chdir(original_cwd)
+            if registry_token is not None:
+                from mtp.infra import reset_context_registry
+
+                reset_context_registry(registry_token)
+            _current_instance.reset(instance_token)
 
     async def _call_exec_hook(self, event: str, payload: ExecHookPayload) -> ExecHookResult:
         """Invoke exec_hook; async callables are awaited, sync run in thread pool."""

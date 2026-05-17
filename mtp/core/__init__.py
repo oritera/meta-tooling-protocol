@@ -114,9 +114,9 @@ from pathlib import Path
 from mtp.infra.registry import (
     DocModel,
     iter_infra_namespaces,
-    registry as _doc_registry,
     Registry,
 )
+from mtp.infra import registry as _doc_registry
 from mtp.infra.models import MTP_ROOT, load_infra
 from .docgen import (
     DocGenerator,
