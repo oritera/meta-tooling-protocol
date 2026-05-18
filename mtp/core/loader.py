@@ -16,6 +16,7 @@ def load_all(
     *,
     registry: Registry | None = None,
     base: "str | Path | None" = None,
+    include_dynamic: bool = True,
 ) -> list[str]:
     """Load Python, Cmd, MCP, and SDK entries from *infra* into *registry*.
 
@@ -31,7 +32,9 @@ def load_all(
     # 1. Python tools (already idempotent via sys.modules guard)
     loaded.extend(load_tools(infra, registry=target, base=Path(base) if base is not None else None))
     for entry in infra.python:
-        target.register_python(entry.name, entry)
+        namespace = target.get_namespace(entry.name)
+        if namespace is not None and (namespace.tools or namespace.toolsets):
+            target.register_python(entry.name, entry)
 
     # 2. Cmd tools (already idempotent via _loaded dict)
     loaded.extend(load_cmds(infra, registry=target))
@@ -39,8 +42,9 @@ def load_all(
         target.register_cmd(entry.name, entry)
 
     # 3. Dynamic tools (idempotent via _loaded dict)
-    from mtp.infra.dynamic_tools import load_dynamic_tools
-    loaded.extend(load_dynamic_tools(registry=target))
+    if include_dynamic:
+        from mtp.infra.dynamic_tools import load_dynamic_tools
+        loaded.extend(load_dynamic_tools(registry=target))
 
     # 4. MCP entries — register at namespace level
     for entry in infra.mcps:

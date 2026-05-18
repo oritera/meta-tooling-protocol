@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import types
 
-from mtp.infra import reset_context_registry, set_context_registry
+from mtp.infra import get_registry, reset_context_registry, set_context_registry
 from mtp.infra.models import InfraManager, PythonInfra, load_infra
 from mtp.infra.registry import Registry
 
@@ -88,6 +88,42 @@ def import_module(path: Path, module_name: str, *, namespace_name: str | None = 
         raise
 
 
+def _register_existing_module(
+    module: types.ModuleType,
+    target: Registry,
+    *,
+    namespace_name: str | None = None,
+) -> str:
+    namespace_name = namespace_name or getattr(module, "__namespace__", "") or module.__name__
+    target.register_namespace(namespace_name, module)
+
+    module_toolset = getattr(module, "__toolset__", None)
+    if module_toolset:
+        target.register_toolset(namespace_name, module_toolset, None)
+
+    for item in vars(module).values():
+        if isinstance(item, type):
+            tool_names = getattr(item, "__tools__", None)
+            if not tool_names:
+                continue
+            item_namespace = getattr(item, "__namespace__", None) or namespace_name
+            toolset_name = getattr(item, "__toolset_name__", None) or item.__name__
+            target.register_toolset(item_namespace, toolset_name, item)
+            for attr_name in tool_names:
+                tool_attr = getattr(item, attr_name, None)
+                if getattr(tool_attr, "__is_tool__", False):
+                    target.register_tool(item_namespace, toolset_name, tool_attr.__tool_name__, tool_attr)
+            continue
+
+        if callable(item) and getattr(item, "__is_tool__", False):
+            tool_name = getattr(item, "__tool_name__", item.__name__)
+            if module_toolset:
+                target.register_tool(namespace_name, module_toolset, tool_name, item)
+            else:
+                target.register_namespace_tool(namespace_name, tool_name, item)
+    return namespace_name
+
+
 def _ensure_parent_packages(module_name: str) -> None:
     parts = module_name.split(".")
     if len(parts) <= 1:
@@ -109,6 +145,7 @@ def load_tools(
 ) -> list[str]:
     infra = infra or load_infra()
     loaded: list[str] = []
+    target = registry or get_registry()
 
     token = None
     if registry is not None:
@@ -129,6 +166,15 @@ def load_tools(
                 raise ValueError(f"Python tool '{entry.name}' must point to a .py file: {path}")
             module_name = _module_name(entry)
             if module_name in sys.modules:
+                namespace_name = _register_existing_module(sys.modules[module_name], target)
+                prefix = f"{module_name}."
+                for loaded_name, loaded_module in list(sys.modules.items()):
+                    if loaded_name.startswith(prefix) and isinstance(loaded_module, types.ModuleType):
+                        _register_existing_module(
+                            loaded_module,
+                            target,
+                            namespace_name=getattr(loaded_module, "__namespace__", None) or namespace_name,
+                        )
                 loaded.append(module_name)
                 continue
             import_module(path, module_name, namespace_name=entry.name)

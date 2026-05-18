@@ -42,7 +42,7 @@ env/
 
 # AI / mtp
 .claude/
-.intent/
+.aide/
 
 # OS
 .DS_Store

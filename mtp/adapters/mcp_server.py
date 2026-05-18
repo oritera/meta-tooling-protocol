@@ -21,6 +21,7 @@ from mtp.runtime import (
     InstanceInfo,
     close_instance as close_runtime_instance,
     get_registered_instance,
+    get_instance,
     list_registered_instances,
     list_registered_instance_info,
     register_instance,
@@ -128,7 +129,18 @@ class MCPAdapter:
         except AttributeError as exc:
             raise RuntimeError("MCP server does not support run()") from exc
 
-    def _create_instance(self, *, notebook_path: str | None = None) -> Instance:
+    def _create_instance(
+        self,
+        *,
+        notebook_path: str | None = None,
+        use_active_context: bool = True,
+    ) -> Instance:
+        active_instance = get_instance() if use_active_context else None
+        if active_instance is not None:
+            if notebook_path:
+                active_instance.set_notebook_path(notebook_path)
+            return active_instance
+
         instance = self._seed_instance
         self._seed_instance = None
         if instance is None:
@@ -140,6 +152,16 @@ class MCPAdapter:
                 instance.use(ns_name)
             except Exception:
                 pass
+        return instance
+
+    @staticmethod
+    def _apply_context_tool_surface(instance: Instance, context_instance: Instance) -> Instance:
+        stale_names = set(instance.builtins) | set(context_instance.builtins)
+        for name in stale_names:
+            instance._user_ns.pop(name, None)
+        instance.builtins = dict(context_instance.builtins)
+        instance.exec_hook = context_instance.exec_hook
+        instance.set_exec_cwd_override(context_instance._exec_cwd_override)
         return instance
 
     def _register_tools(self, server) -> None:
@@ -155,7 +177,10 @@ class MCPAdapter:
             description: str = "",
             notebook_path: str | None = None,
         ) -> str:
-            instance = self._create_instance(notebook_path=notebook_path)
+            instance = self._create_instance(
+                notebook_path=notebook_path,
+                use_active_context=False,
+            )
             return register_instance(
                 instance, instance_id=id, description=description,
             )
@@ -186,6 +211,9 @@ class MCPAdapter:
                         f"ones with list_instances(). "
                         f"Currently registered: {known or '(none)'}"
                     ) from None
+                context_instance = get_instance()
+                if context_instance is not None and context_instance is not instance:
+                    instance = self._apply_context_tool_surface(instance, context_instance)
             request = BlockingInput(code=code, notebook_path=notebook_path, instance_id=instance_id)
             return await exec_blocking_with_instance(
                 request, instance, set_notebook=True, timeout=timeout,

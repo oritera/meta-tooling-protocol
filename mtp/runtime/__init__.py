@@ -48,6 +48,8 @@ from .runtime import (
     heap_release,
     heap_lock,
     heap_try_lock,
+    current_tool_call_spec,
+    current_tool_call_stack,
     Token,
 )
 
@@ -87,6 +89,8 @@ __all__ = [
     "heap_release",
     "heap_lock",
     "heap_try_lock",
+    "current_tool_call_spec",
+    "current_tool_call_stack",
     "Token",
     "register_runtime_tools",
 ]

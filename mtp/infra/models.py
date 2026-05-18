@@ -79,6 +79,7 @@ class OpenApiInfra(BaseInfraModel):
     generator: str | None = None
     auth_header_name: str | None = None
     auth_prefix: str | None = None
+    config_sections: list[str] = Field(default_factory=list)
 
 
 class PythonInfra(BaseInfraModel):
@@ -88,6 +89,7 @@ class PythonInfra(BaseInfraModel):
     module: str | None = None
     description: str | None = None
     metadata: JsonObject = Field(default_factory=dict)
+    config_sections: list[str] = Field(default_factory=list)
 
 
 class McpInfra(BaseInfraModel):
@@ -105,6 +107,7 @@ class McpInfra(BaseInfraModel):
     registry_type: str | None = None
     package: str | None = None
     metadata: JsonObject = Field(default_factory=dict)
+    config_sections: list[str] = Field(default_factory=list)
 
 
 class CmdTool(BaseInfraModel):
@@ -130,6 +133,7 @@ class CmdInfra(BaseInfraModel):
     shell: bool = False
     description: str | None = None
     metadata: JsonObject = Field(default_factory=dict)
+    config_sections: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _ensure_tools(self) -> "CmdInfra":

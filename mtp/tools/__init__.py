@@ -14,10 +14,16 @@ import inspect
 from typing import Any
 
 from mtp.core.aio import sync_variant
-from mtp.infra import get_registry
+from mtp.infra import get_context_registry, get_registry
 from mtp.infra.models import load_infra, resolve_infra_path
 
 __all__ = []
+
+
+def _namespace_has_tools(ns_model: object) -> bool:
+    tools = getattr(ns_model, "tools", {})
+    toolsets = getattr(ns_model, "toolsets", {})
+    return bool(tools) or any(getattr(toolset, "tools", {}) for toolset in toolsets.values())
 
 
 def _wrap_runtime_callable(fn: object) -> object:
@@ -114,6 +120,8 @@ def _ensure_loaded() -> None:
     global _infra_loaded
     if _infra_loaded:
         return
+    if get_context_registry() is not None:
+        return
     from mtp.core.loader import load_all
 
     registry = get_registry()
@@ -130,13 +138,13 @@ def __getattr__(name: str):
 
     # 1. Fast path: check registry (pre-loaded entries)
     ns_model = registry.get_namespace(name)
-    if ns_model is not None:
+    if ns_model is not None and _namespace_has_tools(ns_model):
         return _NamespaceProxy(ns_model)
 
     # 2. Lazy-load infra.yaml → Registry and retry
     _ensure_loaded()
     ns_model = get_registry().get_namespace(name)
-    if ns_model is not None:
+    if ns_model is not None and _namespace_has_tools(ns_model):
         return _NamespaceProxy(ns_model)
 
     raise AttributeError(f"Tool '{name}' not found in mtp.tools")
@@ -145,4 +153,8 @@ def __getattr__(name: str):
 def __dir__():
     _ensure_loaded()
     registry = get_registry()
-    return sorted(registry.list_namespaces())
+    return sorted(
+        name
+        for name in registry.list_namespaces()
+        if _namespace_has_tools(registry.get_namespace(name))
+    )
