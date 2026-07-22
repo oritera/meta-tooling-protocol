@@ -175,7 +175,10 @@ def _exported_tool_callable(
             )
             return await tool_model.wrap_callable(raw, infra_type=infra_type)(*args, **kwargs)
 
-        return _copy_tool_attrs(_async_export, raw)
+        exported = _copy_tool_attrs(_async_export, raw)
+        exported.__namespace_name__ = namespace_name
+        exported.__toolset_name__ = toolset_name
+        return exported
 
     @wraps(raw)
     def _sync_export(*args: object, **kwargs: object) -> object:
@@ -186,7 +189,10 @@ def _exported_tool_callable(
         )
         return tool_model.wrap_callable(raw, infra_type=infra_type)(*args, **kwargs)
 
-    return _copy_tool_attrs(_sync_export, raw)
+    exported = _copy_tool_attrs(_sync_export, raw)
+    exported.__namespace_name__ = namespace_name
+    exported.__toolset_name__ = toolset_name
+    return exported
 
 
 def doc(

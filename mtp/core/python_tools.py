@@ -117,10 +117,13 @@ def _register_existing_module(
 
         if callable(item) and getattr(item, "__is_tool__", False):
             tool_name = getattr(item, "__tool_name__", item.__name__)
-            if module_toolset:
-                target.register_tool(namespace_name, module_toolset, tool_name, item)
+            item_namespace = getattr(item, "__namespace_name__", None) or namespace_name
+            item_toolset = getattr(item, "__toolset_name__", None) or module_toolset
+            if item_toolset:
+                target.register_toolset(item_namespace, item_toolset, None)
+                target.register_tool(item_namespace, item_toolset, tool_name, item)
             else:
-                target.register_namespace_tool(namespace_name, tool_name, item)
+                target.register_namespace_tool(item_namespace, tool_name, item)
     return namespace_name
 
 
