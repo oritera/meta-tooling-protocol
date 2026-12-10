@@ -75,15 +75,6 @@ def _parse_kv(items: list[str] | None) -> dict[str, str]:
     return result
 
 
-def _alias_cmd(command: str) -> str:
-    if not command:
-        return "cmd"
-    tokens = shlex.split(command, posix=os.name != "nt")
-    if not tokens:
-        return command
-    return Path(tokens[0]).stem or tokens[0]
-
-
 def _split_cmd_value(command: str) -> tuple[str, list[str]]:
     try:
         return split_cmd(command)

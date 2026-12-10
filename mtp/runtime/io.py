@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, 
 __all__ = [
     "BlockingInput",
     "BlockingOutput",
-    "InstanceStatus",
     "InstanceInfo",
     "Job",
     "JobBackend",
@@ -200,14 +199,6 @@ class BlockingOutput(BaseModel):
         if self.result is not None:
             lines.append(f"[result]\n{self.result}")
         return "\n\n".join(lines) if lines else "(no output)"
-
-
-class InstanceStatus(BaseModel):
-    """Instance lifecycle status."""
-
-    active: bool = Field(..., description="Whether an instance is active")
-    message: str = Field(..., description="Status message")
-    instance_id: str | None = Field(None, description="Instance id")
 
 
 class InstanceInfo(BaseModel):

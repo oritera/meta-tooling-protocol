@@ -20,7 +20,6 @@ from .runtime import (
     heap_lock,
     heap_try_lock,
     get_registered_instance,
-    list_registered_instances,
     list_registered_instance_info,
     register_instance,
     close_instance,

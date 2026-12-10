@@ -27,8 +27,8 @@ docs(tool='python_exec')
 3. For full documentation including the runtime prompt:
 
 ```python
-from mtp.core.docgen import combined_docs
-combined_docs()
+from mtp.core.docgen import doc
+doc(full=True)
 ```
 
 Present the documentation to the user in a readable format. If the output is large, summarize the available namespaces and tools, then offer to show details for specific ones.

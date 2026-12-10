@@ -25,7 +25,6 @@ __all__ = [
     "NamespaceModel",
     "iter_infra_namespaces",
     "Registry",
-    "registry",
 ]
 
 ToolCallable = Callable[..., object]

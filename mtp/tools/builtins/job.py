@@ -39,6 +39,7 @@ import atexit
 import contextlib
 import inspect
 import os
+import subprocess
 import threading
 import time
 from contextvars import ContextVar
@@ -47,12 +48,24 @@ from uuid import uuid4
 
 from mtp.core.aio import _get_bg_loop, _submit_to_loop
 from mtp.core.docgen import namespace, toolset, tool
-from mtp.core.subprocess_utils import (
-    _NT_CREATE_NEW_PROCESS_GROUP,
-    _windows_taskkill_tree,
-)
 from mtp.runtime.io import Job
 from mtp.runtime.runtime import Instance, get_instance
+
+_NT_CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+_NT_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _windows_taskkill_tree(pid: int) -> None:
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            check=False,
+            capture_output=True,
+            timeout=5.0,
+            creationflags=_NT_CREATE_NO_WINDOW,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        pass
 
 namespace("mtp")
 toolset("job")

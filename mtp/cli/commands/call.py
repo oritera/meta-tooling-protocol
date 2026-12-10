@@ -230,13 +230,6 @@ def _api_base_url(value: str) -> str:
     return normalized
 
 
-def _api_openapi_url(value: str) -> str:
-    normalized = _normalize_http_url(value, label="--api-url")
-    if normalized.endswith("/openapi.json"):
-        return normalized
-    return f"{normalized}/openapi.json"
-
-
 def _parse_bool(value: str) -> bool:
     normalized = value.strip().lower()
     if normalized in {"1", "true", "yes", "on"}:
@@ -734,80 +727,6 @@ def _resolve_direct_mcp_target(path_parts: list[str], tools: list[ToolInfo], ent
     if tool is None:
         raise CallError(f"Unknown MCP tool: {tool_name}")
     return ResolveResult(target=_mcp_target("mcp", tool, entry))
-
-
-def _direct_openapi_labels(
-    operations: list[OpenApiOperationDoc],
-) -> dict[str, OpenApiOperationDoc]:
-    name_counts: dict[str, int] = {}
-    for operation in operations:
-        name = operation["name"]
-        name_counts[name] = name_counts.get(name, 0) + 1
-
-    labels: dict[str, OpenApiOperationDoc] = {}
-    for operation in operations:
-        name = operation["name"]
-        tag = (operation.get("tags") or ["default"])[0]
-        label = name if name_counts[name] == 1 else f"{tag}.{name}"
-        labels[label] = operation
-    return labels
-
-
-def _direct_openapi_target(
-    label: str,
-    operation: OpenApiOperationDoc,
-    entry: OpenApiInfra,
-) -> TargetDef:
-    tag = (operation.get("tags") or ["default"])[0]
-    target = _openapi_target(entry.name, tag, operation, entry)
-    cli_path = tuple(part for part in label.split(".") if part) or (operation["name"],)
-    return target.model_copy(update={"cli_path": cli_path})
-
-
-def _resolve_direct_openapi_target(
-    path_parts: list[str],
-    operations: list[OpenApiOperationDoc],
-    entry: OpenApiInfra,
-    *,
-    description: str,
-) -> ResolveResult:
-    labels = _direct_openapi_labels(operations)
-    children = tuple(
-        sorted(
-            [
-                ChildDef(
-                    name=label,
-                    kind="tool",
-                    description=_short_description(operation.get("summary") or operation.get("description") or ""),
-                    callable=True,
-                )
-                for label, operation in labels.items()
-            ],
-            key=lambda item: item.name,
-        )
-    )
-    callable_target = None
-    if len(labels) == 1:
-        label, operation = next(iter(labels.items()))
-        callable_target = _direct_openapi_target(label, operation, entry)
-    node = NodeDef(
-        kind="root",
-        path=(),
-        description=description,
-        children=children,
-        callable_target=callable_target,
-    )
-    if not path_parts:
-        return ResolveResult(node=node)
-
-    label = ".".join(path_parts)
-    operation = labels.get(label)
-    if operation is None and len(path_parts) == 1:
-        operation = labels.get(path_parts[0])
-        label = path_parts[0]
-    if operation is None:
-        raise CallError(f"Unknown API operation: {label}")
-    return ResolveResult(target=_direct_openapi_target(label, operation, entry))
 
 
 def _openapi_state(

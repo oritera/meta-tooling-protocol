@@ -56,7 +56,7 @@ Available tools in MTP:
 - mtp.tools.github (MCP) - GitHub API integration
 - mtp.tools.playwright (MCP) - Browser automation
 - mtp.tools.petstore (OpenAPI) - REST API SDK
-- mtp.tools.gogo (Command) - Port scanner
+- mtp.tools.curl (Command) - HTTP CLI wrapper
 
 Use help() and dir() to explore tools.
 """

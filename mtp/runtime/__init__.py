@@ -11,7 +11,6 @@ from .io import (
     BlockingInput,
     BlockingOutput,
     InstanceInfo,
-    InstanceStatus,
     ToolCallTrace,
     Traceback,
     TracebackFrame,
@@ -56,8 +55,10 @@ from .runtime import (
 __all__ = [
     "BlockingInput",
     "BlockingOutput",
+    "ExecHook",
+    "ExecHookPayload",
+    "ExecHookResult",
     "InstanceInfo",
-    "InstanceStatus",
     "ToolCallBlockedError",
     "ToolCallTrace",
     "Traceback",
@@ -98,6 +99,6 @@ __all__ = [
 
 def register_runtime_tools() -> None:
     """Register mtp.runtime tools for docs and in-process use."""
-    from . import runtime_tools as _runtime_tools
+    from . import runtime_tools as _runtime_tools  # noqa: F401
 
     return None

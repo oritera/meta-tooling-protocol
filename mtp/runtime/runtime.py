@@ -6,13 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import ast
-import contextlib
 import dataclasses
 import inspect
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import threading
@@ -28,6 +26,7 @@ from IPython.utils.capture import CapturedIO, capture_output
 import nbformat
 from nbformat.notebooknode import NotebookNode
 
+from .hook_payloads import MtpToolCallAfterPayload, MtpToolCallPayload
 from .io import BlockingOutput, InstanceInfo, ToolCallTrace, Traceback
 from mtp.types import InfraType
 
@@ -74,7 +73,6 @@ ExecHookPayload: TypeAlias = dict[str, object]
 ExecHookResult: TypeAlias = dict[str, object] | None
 ExecHook: TypeAlias = Callable[[str, ExecHookPayload], ExecHookResult | Awaitable[ExecHookResult]]
 
-from mtp.runtime.hook_payloads import MtpToolCallAfterPayload, MtpToolCallPayload
 ThreadLock: TypeAlias = type(threading.Lock())
 ThreadRLock: TypeAlias = type(threading.RLock())
 T = TypeVar("T")
@@ -541,273 +539,6 @@ def _tool_hook_payload(
         }
         return after
     return payload
-
-
-def _command_token(value: object) -> str:
-    if isinstance(value, bytes):
-        return value.decode(errors="replace")
-    if isinstance(value, Path):
-        return str(value)
-    return str(value)
-
-
-def _format_command(command: object) -> str:
-    if isinstance(command, str):
-        return command
-    if isinstance(command, bytes):
-        return command.decode(errors="replace")
-    if isinstance(command, Path):
-        return str(command)
-    if isinstance(command, (list, tuple)):
-        parts = [_command_token(part) for part in command]
-        if not parts:
-            return ""
-        return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
-    return str(command)
-
-
-def _python_exec_tool_spec(toolset: str, tool_name: str) -> ToolCallSpec:
-    return ToolCallSpec.from_parts(
-        namespace="python_exec",
-        toolset=toolset,
-        tool_name=tool_name,
-        infra_type=InfraType.PYTHON,
-    )
-
-
-def _run_sync_traced_payload_call(
-    spec: ToolCallSpec,
-    payload: dict[str, object],
-    func: Callable[[dict[str, object]], object],
-) -> object:
-    scope = _begin_tool_call(spec, (), payload)
-    try:
-        before = invoke_exec_hook_sync("before_mtp_tool_call", _tool_hook_payload(scope))
-        if before and before.get("action") == "block":
-            reason = str(before.get("reason", "blocked by hook"))
-            _finish_tool_call(scope, error=f"blocked: {reason}")
-            raise ToolCallBlockedError(reason)
-        _, payload = _apply_tool_hook_overrides(before, (), payload)
-        scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args((), payload)
-
-        result = func(payload)
-
-        duration_ms = int((perf_counter() - scope.started_at) * 1000)
-        invoke_exec_hook_sync(
-            "after_mtp_tool_call",
-            _tool_hook_payload(scope, result=result, duration_ms=duration_ms),
-        )
-        _finish_tool_call(scope, result=result)
-        return result
-    except ToolCallBlockedError:
-        raise
-    except Exception as exc:
-        duration_ms = int((perf_counter() - scope.started_at) * 1000)
-        invoke_exec_hook_sync(
-            "after_mtp_tool_call",
-            _tool_hook_payload(
-                scope,
-                error=f"{type(exc).__name__}: {exc}",
-                duration_ms=duration_ms,
-            ),
-        )
-        _finish_tool_call(scope, error=f"{type(exc).__name__}: {exc}")
-        raise
-
-
-async def _run_async_traced_payload_call(
-    spec: ToolCallSpec,
-    payload: dict[str, object],
-    func: Callable[[dict[str, object]], Awaitable[object]],
-) -> object:
-    scope = _begin_tool_call(spec, (), payload)
-    try:
-        before = await invoke_exec_hook("before_mtp_tool_call", _tool_hook_payload(scope))
-        if before and before.get("action") == "block":
-            reason = str(before.get("reason", "blocked by hook"))
-            _finish_tool_call(scope, error=f"blocked: {reason}")
-            raise ToolCallBlockedError(reason)
-        _, payload = _apply_tool_hook_overrides(before, (), payload)
-        scope.args_snapshot, scope.kwargs_snapshot = _snapshot_call_args((), payload)
-
-        result = await func(payload)
-
-        duration_ms = int((perf_counter() - scope.started_at) * 1000)
-        await invoke_exec_hook(
-            "after_mtp_tool_call",
-            _tool_hook_payload(scope, result=result, duration_ms=duration_ms),
-        )
-        _finish_tool_call(scope, result=result)
-        return result
-    except ToolCallBlockedError:
-        raise
-    except Exception as exc:
-        duration_ms = int((perf_counter() - scope.started_at) * 1000)
-        await invoke_exec_hook(
-            "after_mtp_tool_call",
-            _tool_hook_payload(
-                scope,
-                error=f"{type(exc).__name__}: {exc}",
-                duration_ms=duration_ms,
-            ),
-        )
-        _finish_tool_call(scope, error=f"{type(exc).__name__}: {exc}")
-        raise
-
-
-def _subprocess_payload(
-    popenargs: tuple[object, ...],
-    options: dict[str, object],
-) -> dict[str, object]:
-    argv = list(popenargs)
-    next_options = dict(options)
-    if not argv and "args" in next_options:
-        argv = [next_options.pop("args")]
-    command = argv[0] if argv else ""
-    return {
-        "command": _format_command(command),
-        "argv": argv,
-        "options": next_options,
-    }
-
-
-def _subprocess_exec_from_payload(
-    original: Callable[..., object],
-    payload: dict[str, object],
-) -> object:
-    raw_argv = payload.get("argv")
-    options_value = payload.get("options")
-    argv = list(raw_argv) if isinstance(raw_argv, list) else []
-    options = dict(options_value) if isinstance(options_value, dict) else {}
-    if argv:
-        return original(*tuple(argv), **options)
-    return original(payload.get("command", ""), **options)
-
-
-def _asyncio_exec_payload(
-    program: object,
-    argv: tuple[object, ...],
-    options: dict[str, object],
-) -> dict[str, object]:
-    parts = [program, *argv]
-    return {
-        "command": _format_command(parts),
-        "argv": parts,
-        "options": dict(options),
-    }
-
-
-def _system_payload(command: object) -> dict[str, object]:
-    return {"command": _format_command(command)}
-
-
-def _popen_payload(command: object, mode: str, buffering: int) -> dict[str, object]:
-    return {
-        "command": _format_command(command),
-        "mode": mode,
-        "buffering": buffering,
-    }
-
-
-@contextlib.contextmanager
-def _patch_python_exec_process_calls():
-    original_run = subprocess.run
-    original_call = subprocess.call
-    original_check_call = subprocess.check_call
-    original_check_output = subprocess.check_output
-    original_system = os.system
-    original_os_popen = os.popen
-    original_create_exec = asyncio.create_subprocess_exec
-    original_create_shell = asyncio.create_subprocess_shell
-
-    def traced_run(*popenargs, **kwargs):
-        return _run_sync_traced_payload_call(
-            _python_exec_tool_spec("subprocess", "run"),
-            _subprocess_payload(popenargs, kwargs),
-            lambda payload: _subprocess_exec_from_payload(original_run, payload),
-        )
-
-    def traced_call(*popenargs, **kwargs):
-        return _run_sync_traced_payload_call(
-            _python_exec_tool_spec("subprocess", "call"),
-            _subprocess_payload(popenargs, kwargs),
-            lambda payload: _subprocess_exec_from_payload(original_call, payload),
-        )
-
-    def traced_check_call(*popenargs, **kwargs):
-        return _run_sync_traced_payload_call(
-            _python_exec_tool_spec("subprocess", "check_call"),
-            _subprocess_payload(popenargs, kwargs),
-            lambda payload: _subprocess_exec_from_payload(original_check_call, payload),
-        )
-
-    def traced_check_output(*popenargs, **kwargs):
-        return _run_sync_traced_payload_call(
-            _python_exec_tool_spec("subprocess", "check_output"),
-            _subprocess_payload(popenargs, kwargs),
-            lambda payload: _subprocess_exec_from_payload(original_check_output, payload),
-        )
-
-    def traced_system(command: str) -> int:
-        return _run_sync_traced_payload_call(
-            _python_exec_tool_spec("os", "system"),
-            _system_payload(command),
-            lambda payload: original_system(str(payload.get("command", ""))),
-        )
-
-    def traced_os_popen(command: str, mode: str = "r", buffering: int = -1):
-        return _run_sync_traced_payload_call(
-            _python_exec_tool_spec("os", "popen"),
-            _popen_payload(command, mode, buffering),
-            lambda payload: original_os_popen(
-                str(payload.get("command", "")),
-                str(payload.get("mode", "r")),
-                int(payload.get("buffering", -1)),
-            ),
-        )
-
-    async def traced_create_exec(program, *args, **kwargs):
-        return await _run_async_traced_payload_call(
-            _python_exec_tool_spec("asyncio", "create_subprocess_exec"),
-            _asyncio_exec_payload(program, args, kwargs),
-            lambda payload: original_create_exec(
-                *(list(payload.get("argv")) if isinstance(payload.get("argv"), list) else [payload.get("command", "")]),
-                **(dict(payload.get("options")) if isinstance(payload.get("options"), dict) else {}),
-            ),
-        )
-
-    async def traced_create_shell(command, **kwargs):
-        return await _run_async_traced_payload_call(
-            _python_exec_tool_spec("asyncio", "create_subprocess_shell"),
-            {
-                "command": _format_command(command),
-                "options": dict(kwargs),
-            },
-            lambda payload: original_create_shell(
-                str(payload.get("command", "")),
-                **(dict(payload.get("options")) if isinstance(payload.get("options"), dict) else {}),
-            ),
-        )
-
-    subprocess.run = traced_run
-    subprocess.call = traced_call
-    subprocess.check_call = traced_check_call
-    subprocess.check_output = traced_check_output
-    os.system = traced_system
-    os.popen = traced_os_popen
-    asyncio.create_subprocess_exec = traced_create_exec
-    asyncio.create_subprocess_shell = traced_create_shell
-    try:
-        yield
-    finally:
-        subprocess.run = original_run
-        subprocess.call = original_call
-        subprocess.check_call = original_check_call
-        subprocess.check_output = original_check_output
-        os.system = original_system
-        os.popen = original_os_popen
-        asyncio.create_subprocess_exec = original_create_exec
-        asyncio.create_subprocess_shell = original_create_shell
 
 
 def _apply_tool_hook_overrides(

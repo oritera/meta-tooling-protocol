@@ -109,8 +109,8 @@ from mtp.tools import mytools
 mytools.math.add(a=1, b=2)
 
 # CLI tools
-from mtp.tools import gogo
-gogo(args=["--version"])
+from mtp.tools import curl
+curl(args=["--version"])
 ```
 
 ## Progressive Discovery

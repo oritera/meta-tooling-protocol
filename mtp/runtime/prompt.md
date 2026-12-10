@@ -83,8 +83,8 @@ All registered tools are available via `from mtp.tools import <name>`:
 
 ### Cmd Tools (infra type: cmd)
 ```python
-from mtp.tools import gogo
-gogo(args=["--version"])
+from mtp.tools import curl
+curl(args=["--version"])
 ```
 
 ### MCP Tools (infra type: mcp)

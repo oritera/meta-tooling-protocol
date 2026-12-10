@@ -51,9 +51,9 @@ Infra examples (all executed via python_exec; code runs inside python_exec):
 
 Cmd tool (infra type: cmd):
 ```python
-from mtp.tools import gogo
+from mtp.tools import curl
 
-gogo(args=["--version"])
+curl(args=["--version"])
 ```
 
 MCP tool (infra type: mcp):
@@ -108,16 +108,11 @@ Examples:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-from mtp.infra.registry import (
-    DocModel,
-    iter_infra_namespaces,
-    Registry,
-)
+from mtp.infra.registry import DocModel, Registry
 from mtp.infra import registry as _doc_registry
-from mtp.infra.models import MTP_ROOT, load_infra
+from mtp.infra.models import load_infra
 from .docgen import (
     combined_docs,
     doc,

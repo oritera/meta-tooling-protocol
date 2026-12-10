@@ -4,7 +4,12 @@ Shared help text for MTP adapters.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from mtp.core import exec_doc
+
+if TYPE_CHECKING:
+    from mtp.infra.registry import Registry
 
 __all__ = [
     "tool_descriptions",

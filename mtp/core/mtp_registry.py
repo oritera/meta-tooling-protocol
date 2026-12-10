@@ -14,14 +14,7 @@ import subprocess
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from mtp.infra.models import (
-    CmdInfra,
-    InfraItem,
-    McpInfra,
-    OpenApiInfra,
-    PythonInfra,
-    MTP_ROOT,
-)
+from mtp.infra.models import InfraItem, MTP_ROOT
 
 __all__ = [
     "MTP_REGISTRY_ROOT",
