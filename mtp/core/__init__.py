@@ -119,14 +119,9 @@ from mtp.infra.registry import (
 from mtp.infra import registry as _doc_registry
 from mtp.infra.models import MTP_ROOT, load_infra
 from .docgen import (
-    DocGenerator,
     combined_docs,
     doc,
-    gendoc,
     render_sections,
-    register_generator,
-    get_generator,
-    list_generators,
     list_namespaces,
     list_toolsets,
     list_tools,
@@ -139,16 +134,11 @@ from .docgen import (
 __all__ = [
     "Registry",
     "doc",
-    "gendoc",
     "render_sections",
     "list_namespaces",
     "list_toolsets",
     "list_tools",
     "docs",
-    "DocGenerator",
-    "register_generator",
-    "get_generator",
-    "list_generators",
     "namespace",
     "tool",
     "toolset",

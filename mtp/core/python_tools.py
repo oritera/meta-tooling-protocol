@@ -5,6 +5,7 @@ Dynamic loader for Python tool modules referenced in infra.yaml.
 from __future__ import annotations
 
 from importlib import util as importlib_util
+import inspect
 from pathlib import Path
 import sys
 import types
@@ -110,20 +111,22 @@ def _register_existing_module(
             toolset_name = getattr(item, "__toolset_name__", None) or item.__name__
             target.register_toolset(item_namespace, toolset_name, item)
             for attr_name in tool_names:
-                tool_attr = getattr(item, attr_name, None)
-                if getattr(tool_attr, "__is_tool__", False):
-                    target.register_tool(item_namespace, toolset_name, tool_attr.__tool_name__, tool_attr)
+                raw_attr = inspect.getattr_static(item, attr_name, None)
+                if getattr(raw_attr, "__is_tool__", False):
+                    tool_func = getattr(raw_attr, "_func", getattr(raw_attr, "_raw_tool_func", raw_attr))
+                    target.register_tool(item_namespace, toolset_name, raw_attr.__tool_name__, tool_func)
             continue
 
         if callable(item) and getattr(item, "__is_tool__", False):
             tool_name = getattr(item, "__tool_name__", item.__name__)
             item_namespace = getattr(item, "__namespace_name__", None) or namespace_name
             item_toolset = getattr(item, "__toolset_name__", None) or module_toolset
+            tool_func = getattr(item, "_raw_tool_func", item)
             if item_toolset:
                 target.register_toolset(item_namespace, item_toolset, None)
-                target.register_tool(item_namespace, item_toolset, tool_name, item)
+                target.register_tool(item_namespace, item_toolset, tool_name, tool_func)
             else:
-                target.register_namespace_tool(item_namespace, tool_name, item)
+                target.register_namespace_tool(item_namespace, tool_name, tool_func)
     return namespace_name
 
 

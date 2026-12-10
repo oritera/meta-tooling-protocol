@@ -417,10 +417,13 @@ class TestRealMcpIntegration:
 
     @staticmethod
     def _load_context7():
-        """Load context7 MCP entry from workspace tools, or skip."""
-        infra_yaml = Path(__file__).resolve().parents[3] / ".aide" / "tools" / "context7" / "infra.yaml"
-        if not infra_yaml.exists():
-            pytest.skip("context7 infra.yaml not found")
+        """Load context7 MCP entry from MTP_CONTEXT7_INFRA or skip."""
+        import os
+
+        env_path = os.environ.get("MTP_CONTEXT7_INFRA")
+        infra_yaml = Path(env_path) if env_path else None
+        if infra_yaml is None or not infra_yaml.exists():
+            pytest.skip("MTP_CONTEXT7_INFRA not configured")
         from mtp.infra.models import load_infra
         from mtp.infra.registry import Registry
         from mtp.core.loader import load_all

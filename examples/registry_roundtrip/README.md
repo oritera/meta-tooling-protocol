@@ -20,7 +20,7 @@ This example performs a **full remote registry roundtrip** using Git:
 python run.py [REMOTE] [NAMESPACE]
 ```
 
-- `REMOTE` — registry Git URL (default: `https://github.com/intent-engineering/registry`)
+- `REMOTE` — registry Git URL (default: `https://github.com/chainreactors/mtp-registry`)
 - `NAMESPACE` — namespace name (default: `remote_demo`)
 
 ## Run
@@ -28,13 +28,13 @@ python run.py [REMOTE] [NAMESPACE]
 PowerShell:
 
 ```
-python .\run.py https://github.com/intent-engineering/registry remote_demo
+python .\run.py https://github.com/chainreactors/mtp-registry remote_demo
 ```
 
 Bash:
 
 ```
-python ./run.py https://github.com/intent-engineering/registry remote_demo
+python ./run.py https://github.com/chainreactors/mtp-registry remote_demo
 ```
 
 ## Notes

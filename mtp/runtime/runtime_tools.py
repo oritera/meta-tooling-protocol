@@ -48,22 +48,16 @@ class RuntimeTools:
         """Execute Python code in a persistent IPython session and return stdout/stderr/result.
 
         Variables persist across calls — define helpers in one call, use them later.
-        Use print() for debug output. Assign to ``result`` to return data.
+        Use print() for debug output. The last expression value (or ``result``) is returned.
         Background work uses job_start(...) — see the Job subsystem.
 
         `timeout` is a wall-clock budget in seconds (default 120). If the cell
         exceeds it, this call returns with a TimeoutError traceback; the cell
-        thread is abandoned. For long-running commands use shell_start() +
-        shell_read() instead.
-
-        Built-in functions available inside python_exec:
-        - reasoning(prompt: str) — invoke a sub-reasoning LLM call, returns result string.
-        - recall() — retrieve past execution records from previous runs as reference.
-          recall(node_id="x") to filter, recall(limit=5) to limit count.
-          Recalled records are reference only — re-verify before treating as current facts.
+        thread is abandoned. For long-running commands use ``job_start(shell(...))``
+        and ``job_wait(...)`` / ``job_get(...)`` instead.
 
         Examples:
-            code = "x = 1\\nresult = x + 1"
+            code = "x = 1\\nx + 1"
         """
         active_instance = get_registered_instance(instance_id) if instance_id else ensure_instance()
         return await exec_code(

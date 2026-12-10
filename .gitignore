@@ -26,12 +26,13 @@ venv/
 ENV/
 env/
 
-# APG执行产物
-.apg/*.jsonl
+# Logs & local artifacts
 *.log
 *_result.json
 *_log.txt
 *.html
+mtp-offline-*.tar.gz
+mtp-offline-*.zip
 
 # IDE
 .vscode/
@@ -40,25 +41,23 @@ env/
 *.swo
 *~
 
-# AI / mtp
+# AI / editor
 .claude/
-.aide/
 
 # OS
 .DS_Store
 Thumbs.db
 
-# 临时文件
+# Temp & backup files
 *.tmp
 *.bak
 *.backup
+*.drawio.bkp
+.*.drawio.bkp
 
 # Python caches
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
 .cache/
-
-
-.aide-infra/
-.claude/
+.benchmarks/

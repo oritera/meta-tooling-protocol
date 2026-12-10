@@ -6,11 +6,10 @@ import inspect
 import json
 import sys
 from collections.abc import Callable, Iterator
-from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
-from mtp.infra.models import InfraManager, McpInfra, OpenApiInfra, load_infra
+from mtp.infra.models import InfraManager, McpInfra, OpenApiInfra
 from mtp.infra.registry import (
     DocModel,
     ToolModel,
@@ -18,7 +17,6 @@ from mtp.infra.registry import (
     NamespaceModel,
     Registry,
 )
-from mtp.infra import registry
 from mtp.core.markdown import md_section as _md_section, md_code as _md_code
 from mtp.core.openapi_doc import (
     InfraToolDoc,
@@ -28,13 +26,11 @@ from mtp.core.openapi_doc import (
     _load_openapi_spec,
     _openapi_tag_descriptions,
 )
-from .python_tools import name_module
 from .mcp_client import list_tools_sync
 
 __all__ = [
     "RegisteredTool",
     "render_sections",
-    "gendoc",
     "namespace",
     "tool",
     "toolset",
@@ -43,13 +39,10 @@ __all__ = [
     "register_tool",
     "register_namespace_tool",
     "iter_registered_tools",
-    "DocGenerator",
-    "register_generator",
-    "get_generator",
-    "list_generators",
     "list_namespaces",
     "list_toolsets",
     "list_tools",
+    "doc",
     "docs",
     "help_doc",
 ]
@@ -178,6 +171,7 @@ def _exported_tool_callable(
         exported = _copy_tool_attrs(_async_export, raw)
         exported.__namespace_name__ = namespace_name
         exported.__toolset_name__ = toolset_name
+        exported._raw_tool_func = raw
         return exported
 
     @wraps(raw)
@@ -192,6 +186,7 @@ def _exported_tool_callable(
     exported = _copy_tool_attrs(_sync_export, raw)
     exported.__namespace_name__ = namespace_name
     exported.__toolset_name__ = toolset_name
+    exported._raw_tool_func = raw
     return exported
 
 
@@ -272,11 +267,6 @@ def help_doc(
         full=full,
         registry_override=registry_override,
     )
-
-
-def gendoc(infra: InfraManager | None = None) -> str:
-    infra = infra or load_infra()
-    return docs(generator="openapi", infra=infra)
 
 
 # ── Registration API ──────────────────────────────────────────────────
@@ -614,8 +604,14 @@ def toolset(name: str | None = None, *, _registry: Registry | None = None):
 
         resolved_registry.register_toolset(ns, toolset_name, cls)
         for t in tools:
-            tool_attr = getattr(cls, t)  # @tool-decorated method
-            resolved_registry.register_tool(ns, toolset_name, tool_attr.__tool_name__, tool_attr)
+            raw_attr = inspect.getattr_static(cls, t)
+            if hasattr(raw_attr, "_func"):
+                raw_attr.__namespace_name__ = ns
+                raw_attr.__toolset_name__ = toolset_name
+                tool_func = raw_attr._func
+            else:
+                tool_func = getattr(raw_attr, "_raw_tool_func", raw_attr)
+            resolved_registry.register_tool(ns, toolset_name, raw_attr.__tool_name__, tool_func)
 
         cls.man = classmethod(lambda c: resolved_registry.get_toolset(ns, toolset_name).man())
         return cls
@@ -1137,45 +1133,20 @@ def openapi_docs(
     return "\n".join(s for s in sections if s is not None)
 
 
-# ── DocGenerator plugin system ────────────────────────────────────────
-
-class DocGenerator(BaseModel):
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    list_namespaces: Callable[..., list[str]]
-    list_toolsets: Callable[..., list[str]]
-    list_tools: Callable[..., list[str]]
-    docs: Callable[..., str]
-
-
-_GENERATORS: dict[str, DocGenerator] = {}
-
-
-def register_generator(name: str, generator: DocGenerator) -> None:
-    _GENERATORS[name] = generator
-
-
-def get_generator(name: str) -> DocGenerator:
-    if name not in _GENERATORS:
-        raise KeyError(f"Unknown doc generator: {name}")
-    return _GENERATORS[name]
-
-
-def list_generators() -> list[str]:
-    return sorted(_GENERATORS.keys())
-
+# ── Unified dispatch helpers ──────────────────────────────────────────
 
 def list_namespaces(
     generator: str = "openapi",
     infra: InfraManager | None = None,
     registry_override: Registry | None = None,
 ) -> list[str]:
-    gen = get_generator(generator)
-    if generator in {"openapi", "mcp"}:
-        return gen.list_namespaces(infra=infra, registry_override=registry_override)
-    if generator == "manual" and registry_override is not None:
+    if generator == "openapi":
+        return openapi_list_namespaces(infra=infra, registry_override=registry_override)
+    if generator == "mcp":
+        return mcp_list_namespaces(infra=infra, registry_override=registry_override)
+    if generator == "manual":
         return manual_list_namespaces(registry_override=registry_override)
-    return gen.list_namespaces()
+    raise KeyError(f"Unknown doc generator: {generator}")
 
 
 def list_toolsets(
@@ -1184,12 +1155,13 @@ def list_toolsets(
     infra: InfraManager | None = None,
     registry_override: Registry | None = None,
 ) -> list[str]:
-    gen = get_generator(generator)
-    if generator in {"openapi", "mcp"}:
-        return gen.list_toolsets(namespace, infra=infra, registry_override=registry_override)
-    if generator == "manual" and registry_override is not None:
+    if generator == "openapi":
+        return openapi_list_toolsets(namespace, infra=infra, registry_override=registry_override)
+    if generator == "mcp":
+        return mcp_list_toolsets(namespace, infra=infra, registry_override=registry_override)
+    if generator == "manual":
         return manual_list_toolsets(namespace, registry_override=registry_override)
-    return gen.list_toolsets(namespace)
+    raise KeyError(f"Unknown doc generator: {generator}")
 
 
 def list_tools(
@@ -1199,59 +1171,40 @@ def list_tools(
     infra: InfraManager | None = None,
     registry_override: Registry | None = None,
 ) -> list[str]:
-    gen = get_generator(generator)
-    if generator in {"openapi", "mcp"}:
-        return gen.list_tools(namespace, toolset, infra=infra, registry_override=registry_override)
-    if generator == "manual" and registry_override is not None:
+    if generator == "openapi":
+        return openapi_list_tools(namespace, toolset, infra=infra, registry_override=registry_override)
+    if generator == "mcp":
+        return mcp_list_tools(namespace, toolset, infra=infra, registry_override=registry_override)
+    if generator == "manual":
         return manual_list_tools(namespace, toolset, registry_override=registry_override)
-    return gen.list_tools(namespace, toolset)
+    raise KeyError(f"Unknown doc generator: {generator}")
 
 
 def docs(
     namespace: str | None = None,
     toolset: str | None = None,
     tool: str | None = None,
-    generator: str = "openapi",
+    generator: str | None = None,
     infra: InfraManager | None = None,
     registry_override: Registry | None = None,
 ) -> str:
-    gen = get_generator(generator)
-    if generator in {"openapi", "mcp"}:
-        return gen.docs(namespace=namespace, toolset=toolset, tool=tool, infra=infra, registry_override=registry_override)
-    if generator == "manual" and registry_override is not None:
+    if generator is None:
+        return doc(
+            namespace=namespace,
+            toolset=toolset,
+            tool=tool,
+            infra=infra,
+            registry_override=registry_override,
+        )
+    if generator == "openapi":
+        return openapi_docs(namespace=namespace, toolset=toolset, tool=tool, infra=infra, registry_override=registry_override)
+    if generator == "mcp":
+        return mcp_docs(namespace=namespace, toolset=toolset, tool=tool, infra=infra, registry_override=registry_override)
+    if generator == "manual":
         return manual_docs(
             namespace_name=namespace,
             toolset_name=toolset,
             tool_name=tool,
             registry_override=registry_override,
         )
-    return gen.docs(namespace_name=namespace, toolset_name=toolset, tool_name=tool)
-
-
-register_generator(
-    "openapi",
-    DocGenerator(
-        list_namespaces=openapi_list_namespaces,
-        list_toolsets=openapi_list_toolsets,
-        list_tools=openapi_list_tools,
-        docs=openapi_docs,
-    ),
-)
-register_generator(
-    "manual",
-    DocGenerator(
-        list_namespaces=manual_list_namespaces,
-        list_toolsets=manual_list_toolsets,
-        list_tools=manual_list_tools,
-        docs=manual_docs,
-    ),
-)
-register_generator(
-    "mcp",
-    DocGenerator(
-        list_namespaces=mcp_list_namespaces,
-        list_toolsets=mcp_list_toolsets,
-        list_tools=mcp_list_tools,
-        docs=mcp_docs,
-    ),
-)
+    raise KeyError(f"Unknown doc generator: {generator}")

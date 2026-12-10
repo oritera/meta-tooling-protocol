@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-_DEFAULT_REMOTE = "https://github.com/intent-engineering/registry"
+_DEFAULT_REMOTE = "https://github.com/chainreactors/mtp-registry"
 _DEFAULT_NAMESPACE = "remote_demo"
 
 
@@ -48,7 +48,7 @@ def main() -> int:
     run(["mtp", "add", namespace])
 
     if not (infra_dir / "mtp.yaml").exists():
-        print("mtk.yaml not found after add")
+        print("mtp.yaml not found after add")
         return 1
 
     print("OK: roundtrip complete ->", namespace)

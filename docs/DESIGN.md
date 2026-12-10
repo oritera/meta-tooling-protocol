@@ -1,6 +1,6 @@
 # MTP 设计文档
 
-MTP (Minimal Tool Protocol) 是代替并向下兼容 MCP 的 AI 基础设施解决方案。通过提供 Python 作为胶水语言 DSL，统一暴露所有基础设施。**Python is all you need.**
+MTP (Meta Tooling Protocol) 是代替并向下兼容 MCP 的 AI 基础设施解决方案。通过提供 Python 作为胶水语言 DSL，统一暴露所有基础设施。**Python is all you need.**
 
 ## 核心理念
 
@@ -55,7 +55,7 @@ MTP 采用**渐进发现（Progressive Discovery）**机制：
 Available tools in MTP:
 - mtp.tools.github (MCP) - GitHub API integration
 - mtp.tools.playwright (MCP) - Browser automation
-- mtp.tools.petstore (OpenAPI) - Security platform API
+- mtp.tools.petstore (OpenAPI) - REST API SDK
 - mtp.tools.gogo (Command) - Port scanner
 
 Use help() and dir() to explore tools.
@@ -167,12 +167,12 @@ help(github.list_repos)  # 查看参数、返回值、使用示例
 - MCP: namespace = server name，toolset 默认同名
 - Cmd: namespace = infra name，toolset 默认同名
 
-### DocGenerator - 文档生成系统
+### 文档生成系统（docgen）
 
 文档生成系统支持渐进发现机制：
 
 - **简洁描述**: 工具列表和极简描述
-- **详细文档**: 通过 `help()` 和 `dir()` 按需获取
+- **详细文档**: 通过 `docs()` / `help()` / `dir()` 按需获取
 - **装饰器注册**: 使用 `@namespace`, `@toolset`, `@tool` 声明式注册
 
 ### 适配器层
@@ -237,8 +237,7 @@ class BlockingOutput(BaseModel):
 | 适配器模式 | APIAdapter, MCPAdapter | 将核心功能适配为不同协议 |
 | 注册表模式 | InfraManager, Registry | 统一管理工具注册和发现 |
 | 装饰器模式 | @namespace, @toolset, @tool | 声明式工具注册 |
-| 上下文变量 | ContextVar | 管理当前实例，支持并发 |
-| 策略模式 | DocGenerator | 支持多种文档生成策略 |
+| 上下文变量 | ContextVar | 管理当前实例与上下文注册表，支持并发隔离 |
 | 工厂模式 | ensure_instance, new_instance | 实例创建和管理 |
 
 ---

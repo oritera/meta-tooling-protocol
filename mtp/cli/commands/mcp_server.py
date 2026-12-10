@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-from intent_config.paths import AIDE_WORKSPACE_DIRNAME
 
 from mtp.adapters import MCPAdapter
 from ..shared import console, fail, resolve_infra_path
@@ -16,16 +15,19 @@ from ..utils import show_header
 
 
 def _activate_workspace(workspace: Path) -> None:
-    """Set workspace ContextVars so craft/fs tools can resolve paths."""
+    """Set optional workspace ContextVars when running inside a host workspace."""
     try:
         from intent_claw.tools.context import WorkspaceContext
+        try:
+            from intent_config.paths import AIDE_WORKSPACE_DIRNAME
+        except ImportError:
+            AIDE_WORKSPACE_DIRNAME = ".aide"
         ws = workspace.expanduser().resolve()
-        # For .aide workspaces, project_root is the parent
         project_root = ws.parent if ws.name == AIDE_WORKSPACE_DIRNAME else None
         ctx = WorkspaceContext(workspace=ws, project_root=project_root)
         ctx.apply()
     except ImportError:
-        pass  # intent_claw not installed — skip context setup
+        pass  # optional host workspace package not installed
 
 
 def _build_adapter(

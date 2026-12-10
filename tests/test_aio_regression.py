@@ -1178,8 +1178,8 @@ class TestProxyRegression:
         ns = r.get_namespace("test_ns")
         proxy = _NamespaceProxy(ns)
         fn = proxy.add
-        result = asyncio.run(fn(3, 4))
-        assert result == 7
+        assert fn(3, 4) == 7
+        assert asyncio.run(fn._async_original(3, 4)) == 7
 
     def test_toolset_proxy_sync_tool(self):
         from mtp.tools import _ToolsetProxy

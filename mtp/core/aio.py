@@ -95,25 +95,25 @@ def _submit_to_loop(
     caller_ctx = contextvars.copy_context()
     future: concurrent.futures.Future[T] = concurrent.futures.Future()
 
+    async def _runner() -> None:
+        try:
+            result = await coro
+        except BaseException as exc:
+            if not future.cancelled():
+                future.set_exception(exc)
+        else:
+            if not future.cancelled():
+                future.set_result(result)
+
     def _schedule() -> None:
         try:
             try:
-                task = loop.create_task(coro, context=caller_ctx)
+                loop.create_task(_runner(), context=caller_ctx)
             except TypeError:
-                task = caller_ctx.run(loop.create_task, coro)
-        except Exception as exc:
-            future.set_exception(exc)
-            return
-
-        def _done(done: asyncio.Task[T]) -> None:
-            if future.cancelled():
-                return
-            try:
-                future.set_result(done.result())
-            except Exception as exc:
+                caller_ctx.run(loop.create_task, _runner())
+        except BaseException as exc:
+            if not future.cancelled():
                 future.set_exception(exc)
-
-        task.add_done_callback(_done)
 
     loop.call_soon_threadsafe(_schedule)
     return future

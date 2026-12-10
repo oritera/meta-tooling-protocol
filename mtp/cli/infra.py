@@ -18,7 +18,6 @@ import typer
 import yaml
 from rich.console import Console
 from rich.panel import Panel
-from rich.table import Table
 
 from .utils import show_header, infra_root, sdk_root, cleanup_paths
 from mtp.infra.models import (
@@ -34,7 +33,6 @@ from mtp.core.utils import find_openapi_spec_file, infer_api_type
 
 
 console = Console()
-infra_app = typer.Typer(help="Manage infra SDKs.")
 
 
 def _fail(message: str) -> NoReturn:
@@ -290,7 +288,6 @@ def _generate_sdk(
     return sdk_root_path
 
 
-@infra_app.command("add")
 def infra_add(
     name: str = typer.Argument(..., help="SDK name"),
     api_type: Optional[Literal["openapi", "grpc"]] = typer.Option(
@@ -365,63 +362,6 @@ def infra_add(
     )
 
 
-@infra_app.command("list")
-def infra_list(
-    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
-    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
-) -> None:
-    """List generated SDKs."""
-    show_header("Infra SDK Registry", "Internal SDKs", console)
-    infra_path = _registry_path(infra, use_global)
-    registry = _load_infra(infra_path)
-    table = Table(show_header=True)
-    table.add_column("Name", style="cyan")
-    table.add_column("Type", style="magenta")
-    table.add_column("Source", style="yellow")
-    for entry in registry.sdks:
-        entry_type = entry.type or infer_api_type(entry.source)
-        table.add_row(
-            entry.name,
-            entry_type,
-            entry.source,
-        )
-    console.print(table)
-
-
-@infra_app.command("remove")
-def infra_remove(
-    name: str = typer.Argument(..., help="SDK name"),
-    keep_sources: bool = typer.Option(
-        False, "--keep-sources", help="Keep cached sources and generator config"
-    ),
-    infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
-    use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
-) -> None:
-    """Remove an SDK entry and generated output."""
-    show_header("Infra SDK Remove", "Remove internal SDKs", console)
-
-    infra_path = _registry_path(infra, use_global)
-    registry = _load_infra(infra_path)
-    entry = _find_entry(registry, name)
-    if not entry:
-        _fail(f"SDK not found: {name}")
-
-    base_root = infra_root(infra_path)
-    cache_root = base_root / "infra"
-    sources_root = cache_root / "sources" / name
-    client_root = cache_root / "openapi" / name
-    sdk_root_path = sdk_root(infra_path) / name
-
-    cleanup_paths(sdk_root_path)
-    if not keep_sources:
-        cleanup_paths(sources_root, client_root)
-
-    registry.remove(name)
-    _save_infra(registry, infra_path)
-    console.print(f"[green]Removed SDK:[/green] {name}")
-
-
-@infra_app.command("index")
 def infra_index(
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),
     use_global: bool = typer.Option(False, "-g", "--global", help="Use ~/.mtp/infra.yaml"),
@@ -451,10 +391,9 @@ def infra_index(
         console.print(f"[green]Regenerated SDK:[/green] {entry.name}")
 
 
-@infra_app.command("doc")
 def infra_doc(
     namespace: Optional[str] = typer.Option(None, "--namespace", help="SDK namespace (e.g. petstore)"),
-    toolset: Optional[str] = typer.Option(None, "--toolset", help="Toolset name (e.g. fingerprint)"),
+    toolset: Optional[str] = typer.Option(None, "--toolset", help="Toolset name (e.g. pets)"),
     tool: Optional[str] = typer.Option(None, "--tool", help="Tool name (e.g. list_pets)"),
     output: Optional[Path] = typer.Option(None, "--output", help="Write docs to file"),
     infra: Optional[Path] = typer.Option(None, "--infra", help="Path to infra.yaml"),

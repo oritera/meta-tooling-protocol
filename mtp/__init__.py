@@ -1,5 +1,5 @@
 """
-MTP - minimal Python runtime for APG.
+MTP (Meta Tooling Protocol) — persistent Python runtime for AI agents.
 """
 
 from __future__ import annotations

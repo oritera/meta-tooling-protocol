@@ -204,7 +204,7 @@ async def _drain_to_emit(
         if not chunk:
             return
         text = chunk.decode("utf-8", errors="replace")
-        job_emit({"stream": stream_name, "chunk": text})
+        _emit_to_current_job({"stream": stream_name, "chunk": text})
 
 
 def shell(cmd: str, *, env: Optional[Mapping[str, str]] = None) -> Callable:
@@ -267,6 +267,17 @@ def shell(cmd: str, *, env: Optional[Mapping[str, str]] = None) -> Callable:
 # ── job_emit ───────────────────────────────────────────────────────────
 
 
+def _emit_to_current_job(value: Any) -> None:
+    job = _current_job.get()
+    if job is None:
+        raise RuntimeError(
+            "job_emit() must be called from inside a job body "
+            "(target scheduled by job_start)."
+        )
+    with job._progress_lock:
+        job.progress.append(value)
+
+
 @tool()
 def job_emit(value: Any) -> None:
     """Append a value to the current job's progress list.
@@ -280,14 +291,7 @@ def job_emit(value: Any) -> None:
     dataclasses, numpy arrays, custom objects round-trip unchanged via
     :func:`job_get` / :attr:`Job.progress`.
     """
-    job = _current_job.get()
-    if job is None:
-        raise RuntimeError(
-            "job_emit() must be called from inside a job body "
-            "(target scheduled by job_start)."
-        )
-    with job._progress_lock:
-        job.progress.append(value)
+    _emit_to_current_job(value)
 
 
 # ── scheduling ─────────────────────────────────────────────────────────
@@ -306,25 +310,42 @@ def _schedule_on_bg_loop(job: Job, target: Callable, args: tuple) -> None:
             # max_runtime: None or 0 → unlimited; positive → bounded
             deadline = job._max_runtime
             if deadline is not None and deadline > 0:
-                return await asyncio.wait_for(coro, timeout=deadline)
-            return await coro
+                res = await asyncio.wait_for(coro, timeout=deadline)
+            else:
+                res = await coro
+            job.result = res
+            return res
         except asyncio.TimeoutError:
             job.timed_out = True
+            job.cancelled = True
             raise asyncio.CancelledError() from None
+        except asyncio.CancelledError:
+            job.cancelled = True
+            raise
+        except BaseException as exc:
+            job.exception = exc
+            raise
         finally:
             _current_job.reset(token)
+            job.finished_at = time.time()
+            job.running = False
 
     def _on_done(task: asyncio.Task) -> None:
-        job.finished_at = time.time()
-        job.running = False
-        if task.cancelled():
-            job.cancelled = True
-            return
-        exc = task.exception()
-        if exc is not None:
-            job.exception = exc
+        if job.running:
+            job.finished_at = time.time()
+            job.running = False
+            if task.cancelled():
+                job.cancelled = True
+                return
+            exc = task.exception()
+            if exc is not None:
+                job.exception = exc
+            else:
+                job.result = task.result()
         else:
-            job.result = task.result()
+            # Consume task exception so asyncio does not log "Task exception was never retrieved".
+            if not task.cancelled():
+                task.exception()
 
     created = threading.Event()
 

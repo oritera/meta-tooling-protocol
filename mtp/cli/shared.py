@@ -10,8 +10,7 @@ from typing import Any, NoReturn
 import typer
 from rich.console import Console
 
-from mtp.infra import registry as infra_registry
-from mtp.infra.models import resolve_infra_path as resolve_infra_path_model
+from mtp.infra.models import MTP_ROOT, resolve_infra_path as resolve_infra_path_model
 
 
 console = Console()
@@ -51,28 +50,8 @@ def resolve_infra_path(
     if candidate is not None:
         return candidate.expanduser()
     if use_global:
-        return infra_registry.MTP_ROOT / "infra.yaml"
+        return MTP_ROOT / "infra.yaml"
     return resolve_infra_path_model()
-
-
-def resolve_doc_infra_path(
-    ctx: typer.Context,
-    infra: Path | None,
-    use_global: bool,
-) -> Path:
-    ctx_infra = None
-    ctx_use_global = False
-    if ctx.obj:
-        ctx_infra = ctx.obj.get("infra")
-        ctx_use_global = normalize_flag(ctx.obj.get("use_global", False))
-    infra = normalize_path(infra)
-    ctx_infra = normalize_path(ctx_infra)
-    use_global = normalize_flag(use_global)
-    if infra and ctx_infra and infra != ctx_infra:
-        fail(f"Conflicting infra paths: {infra} vs {ctx_infra}")
-    effective_infra = infra or ctx_infra
-    effective_global = use_global or ctx_use_global
-    return resolve_infra_path(None, effective_infra, effective_global)
 
 
 def resolve_value(arg: Any, opt: Any, label: str, required: bool = False) -> Any:

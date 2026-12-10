@@ -1,6 +1,6 @@
 # MTP Claude Code Plugin
 
-A Claude Code plugin that integrates [MTP](https://github.com/anthropics/mtp) (Meta Tooling Protocol) as an MCP server, providing a persistent Python runtime with access to all your registered infrastructure tools.
+A Claude Code plugin that integrates [MTP](https://github.com/chainreactors/meta-tooling-protocol) (Meta Tooling Protocol) as an MCP server, providing a persistent Python runtime with access to all your registered infrastructure tools.
 
 ## Prerequisites
 

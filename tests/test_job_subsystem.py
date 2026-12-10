@@ -593,6 +593,7 @@ class BoundaryContractTests(JobTestBase):
 
     def test_running_flips_false_exactly_once(self) -> None:
         async def quick() -> str:
+            await asyncio.sleep(0.05)
             return "done"
         j = job_start(quick)
         self.assertTrue(j.running)

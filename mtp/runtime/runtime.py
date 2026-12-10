@@ -353,7 +353,13 @@ def _snapshot_runtime_value(value: object) -> object:
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, BaseModel):
-        return _snapshot_runtime_value(value.model_dump(mode="json"))
+        try:
+            return _snapshot_runtime_value(value.model_dump(mode="json"))
+        except Exception:
+            try:
+                return _snapshot_runtime_value(value.model_dump(mode="python"))
+            except Exception:
+                return repr(value)
     if isinstance(value, subprocess.CompletedProcess):
         return {
             "args": _snapshot_runtime_value(value.args),
@@ -850,6 +856,14 @@ def _context_allows_tool_call(spec: ToolCallSpec) -> bool:
     if namespace is None:
         return False
 
+    if (
+        namespace.infra_type in {"mcp", "openapi", "grpc"}
+        and namespace.infra_entry is not None
+        and not namespace.tools
+        and not namespace.toolsets
+    ):
+        return True
+
     if spec.toolset:
         toolset = namespace.toolsets.get(spec.toolset)
         return toolset is not None and spec.tool_name in toolset.tools
@@ -879,6 +893,9 @@ async def invoke_exec_hook(event: str, payload: ExecHookPayload) -> ExecHookResu
 
 
 def invoke_exec_hook_sync(event: str, payload: ExecHookPayload) -> ExecHookResult:
+    instance = get_instance()
+    if instance is None or instance.exec_hook is None:
+        return None
     from mtp.core.aio import run_sync
 
     return run_sync(invoke_exec_hook(event, payload))
@@ -1234,27 +1251,15 @@ class Instance(BaseModel):
         """Wrap async callables so they work without ``await`` in IPython cells.
 
         IPython's ``autoawait`` only handles top-level ``await expr``
-        statements. When an LLM generates ``submit_checkpoint(...)``
-        without ``await``, the raw coroutine is returned and never
-        executed.  This bridge makes both patterns work::
-
-            result = submit_checkpoint(...)          # sync bridge
-            result = await submit_checkpoint(...)    # also works (autoawait)
+        statements. Wrapping async builtins with ``sync_variant`` lets callers
+        invoke ``fetch_data(...)`` synchronously inside cells.
         """
-        import inspect
         if not inspect.iscoroutinefunction(fn):
             return fn
 
-        from functools import wraps
-        from mtp.core.aio import run_sync
+        from mtp.core.aio import sync_variant
 
-        @wraps(fn)  # type: ignore[arg-type]
-        def _sync_bridge(*args: object, **kwargs: object) -> object:
-            return run_sync(fn(*args, **kwargs))  # type: ignore[operator]
-
-        # Preserve the original async function for callers that need it
-        _sync_bridge._async_original = fn  # type: ignore[attr-defined]
-        return _sync_bridge
+        return sync_variant(fn, name=getattr(fn, "__name__", None))  # type: ignore[arg-type]
 
     def last_heap_item(self) -> object | None:
         if not self.heap:

@@ -3,10 +3,10 @@
   "version": "0.2.0",
   "description": "Meta Tooling Protocol - unified Python runtime with persistent state, infra tool access, and progressive discovery",
   "author": {
-    "name": "APG Team"
+    "name": "chainreactors"
   },
-  "homepage": "https://github.com/anthropics/mtp",
-  "repository": "https://github.com/anthropics/mtp",
+  "homepage": "https://github.com/chainreactors/meta-tooling-protocol",
+  "repository": "https://github.com/chainreactors/meta-tooling-protocol",
   "license": "MIT",
   "keywords": ["mtp", "python", "runtime", "mcp", "tools"]
 }

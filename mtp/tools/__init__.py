@@ -4,14 +4,16 @@ Dynamic tool namespace entrypoint.
 Usage:
     from mtp.tools import <namespace>
 
-All tools are resolved from the registry — MCP/SDK connections are
-established at startup via ``load_all()``, not at access time.
+Resolves registered Python, Cmd, MCP, and OpenAPI SDK namespaces from the
+active registry, lazy-loading ``infra.yaml`` on demand.
 """
 
 from __future__ import annotations
 
+import importlib
 import inspect
-from typing import Any
+from pathlib import Path
+import sys
 
 from mtp.core.aio import sync_variant
 from mtp.infra import get_context_registry, get_registry
@@ -20,7 +22,9 @@ from mtp.infra.models import load_infra, resolve_infra_path
 __all__ = []
 
 
-def _namespace_has_tools(ns_model: object) -> bool:
+def _namespace_available(ns_model: object) -> bool:
+    if getattr(ns_model, "infra_type", None) in {"mcp", "openapi", "grpc"}:
+        return getattr(ns_model, "infra_entry", None) is not None
     tools = getattr(ns_model, "tools", {})
     toolsets = getattr(ns_model, "toolsets", {})
     return bool(tools) or any(getattr(toolset, "tools", {}) for toolset in toolsets.values())
@@ -112,22 +116,82 @@ class _NamespaceProxy:
         return sorted(names)
 
 
-_infra_loaded: bool = False
+class _McpProxy:
+    """Lazy attribute proxy for MCP server namespaces."""
+
+    def __init__(self, entry) -> None:
+        self._entry = entry
+
+    def _invoke(self, tool_name: str, arguments: dict[str, object]) -> object:
+        from mtp.core.mcp_client import call_tool_sync
+        from mtp.runtime.runtime import ToolCallSpec, run_sync_tool_call
+
+        spec = ToolCallSpec.from_parts(
+            namespace=self._entry.name,
+            tool_name=tool_name,
+            infra_type="mcp",
+        )
+        return run_sync_tool_call(
+            spec,
+            lambda **kwargs: call_tool_sync(self._entry, tool_name, kwargs),
+            (),
+            arguments,
+            is_async=False,
+        )
+
+    def __call__(self, tool: str, arguments: dict[str, object] | None = None) -> object:
+        return self._invoke(tool, dict(arguments or {}))
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def _tool(**kwargs: object) -> object:
+            return self._invoke(name, kwargs)
+
+        _tool.__name__ = name
+        return _tool
+
+
+def _resolve_sdk_module(sdk_name: str):
+    infra_path = resolve_infra_path()
+    sdk_root = infra_path.parent / "sdks"
+    for candidate in (sdk_root / sdk_name, sdk_root):
+        if candidate.exists():
+            candidate_str = str(candidate)
+            if candidate_str not in sys.path:
+                sys.path.insert(0, candidate_str)
+    return importlib.import_module(sdk_name)
+
+
+def _resolve_namespace(ns_model):
+    infra_type = getattr(ns_model, "infra_type", None)
+    entry = getattr(ns_model, "infra_entry", None)
+    if infra_type == "mcp" and entry is not None:
+        return _McpProxy(entry)
+    if infra_type in {"openapi", "grpc"} and entry is not None:
+        return _resolve_sdk_module(entry.name)
+    return _NamespaceProxy(ns_model)
+
+
+_loaded_infra_key: tuple[Path, float | None] | None = None
 
 
 def _ensure_loaded() -> None:
-    """Lazy-load the resolved infra.yaml into the active registry on first access."""
-    global _infra_loaded
-    if _infra_loaded:
-        return
+    """Lazy-load the resolved infra.yaml into the active registry when path/mtime changes."""
+    global _loaded_infra_key
     if get_context_registry() is not None:
         return
+    infra_path = resolve_infra_path().resolve()
+    mtime = infra_path.stat().st_mtime if infra_path.exists() else None
+    key = (infra_path, mtime)
+    if _loaded_infra_key == key:
+        return
+
     from mtp.core.loader import load_all
 
-    registry = get_registry()
-    infra_path = resolve_infra_path()
-    load_all(load_infra(infra_path), registry=registry)
-    _infra_loaded = True
+    load_all(load_infra(infra_path), registry=get_registry(), base=infra_path.parent)
+    _loaded_infra_key = key
 
 
 def __getattr__(name: str):
@@ -138,14 +202,14 @@ def __getattr__(name: str):
 
     # 1. Fast path: check registry (pre-loaded entries)
     ns_model = registry.get_namespace(name)
-    if ns_model is not None and _namespace_has_tools(ns_model):
-        return _NamespaceProxy(ns_model)
+    if ns_model is not None and _namespace_available(ns_model):
+        return _resolve_namespace(ns_model)
 
-    # 2. Lazy-load infra.yaml → Registry and retry
+    # 2. Lazy-load infra.yaml -> Registry and retry
     _ensure_loaded()
     ns_model = get_registry().get_namespace(name)
-    if ns_model is not None and _namespace_has_tools(ns_model):
-        return _NamespaceProxy(ns_model)
+    if ns_model is not None and _namespace_available(ns_model):
+        return _resolve_namespace(ns_model)
 
     raise AttributeError(f"Tool '{name}' not found in mtp.tools")
 
@@ -156,5 +220,5 @@ def __dir__():
     return sorted(
         name
         for name in registry.list_namespaces()
-        if _namespace_has_tools(registry.get_namespace(name))
+        if _namespace_available(registry.get_namespace(name))
     )
