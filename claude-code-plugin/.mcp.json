@@ -2,7 +2,7 @@
   "mcpServers": {
     "mtp": {
       "command": "uvx",
-      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+      "args": ["--from", "meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git", "mtp", "mcp"]
     }
   }
 }

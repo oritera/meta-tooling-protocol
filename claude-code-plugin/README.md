@@ -1,6 +1,6 @@
 # MTP Claude Code Plugin
 
-A Claude Code plugin that integrates [MTP](https://github.com/chainreactors/meta-tooling-protocol) (Meta Tooling Protocol) as an MCP server, providing a persistent Python runtime with access to all your registered infrastructure tools.
+A Claude Code plugin that integrates [MTP](https://github.com/oritera/meta-tooling-protocol) (Meta Tooling Protocol) as an MCP server, providing a persistent Python runtime with access to all your registered infrastructure tools.
 
 ## Prerequisites
 
@@ -25,8 +25,8 @@ claude --plugin-dir ./claude-code-plugin
 ### Development: from source
 
 ```bash
-git clone <repo> && cd <repo>
-claude --plugin-dir ./src/mtp/claude-code-plugin
+git clone https://github.com/oritera/meta-tooling-protocol.git && cd meta-tooling-protocol
+claude --plugin-dir ./claude-code-plugin
 ```
 
 ## What This Plugin Provides
@@ -68,5 +68,5 @@ github.list_repos(owner="anthropics")
 | Issue | Solution |
 |-------|----------|
 | `uvx: command not found` | Install uv (see Prerequisites table above) |
-| MCP server fails to start | Run `uvx --from 'meta-tooling-protocol[mcp]' mtp mcp` manually to see errors |
+| MCP server fails to start | Run `uvx --from 'meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git' mtp mcp` manually to see errors |
 | `python_exec` not available | Check `/mcp` in Claude Code to verify the mtp server is connected |

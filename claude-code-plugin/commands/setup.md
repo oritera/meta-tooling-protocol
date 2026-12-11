@@ -14,24 +14,24 @@ Ensure MTP is installed and configured for this project.
 
 2. Verify MTP works via uvx:
    ```bash
-   uvx --from 'meta-tooling-protocol' mtp --version
+   uvx --from 'git+https://github.com/oritera/meta-tooling-protocol.git' mtp --version
    ```
 
 3. Initialize infra.yaml if it doesn't exist:
    ```bash
-   uvx --from 'meta-tooling-protocol' mtp init
+   uvx --from 'git+https://github.com/oritera/meta-tooling-protocol.git' mtp init
    ```
 
 4. List currently registered tools:
    ```bash
-   uvx --from 'meta-tooling-protocol' mtp list
+   uvx --from 'git+https://github.com/oritera/meta-tooling-protocol.git' mtp list
    ```
 
 5. Ask the user if they want to add any tools (MCP servers, OpenAPI specs, Python modules, or CLI commands). Use `/mtp:add` for each.
 
 6. Verify the MCP server starts correctly:
    ```bash
-   uvx --from 'meta-tooling-protocol[mcp]' mtp mcp --transport stdio
+   uvx --from 'meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git' mtp mcp --transport stdio
    ```
    (Ctrl+C to stop after confirming it starts without errors.)
 

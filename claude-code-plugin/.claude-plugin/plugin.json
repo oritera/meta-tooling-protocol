@@ -5,8 +5,8 @@
   "author": {
     "name": "chainreactors"
   },
-  "homepage": "https://github.com/chainreactors/meta-tooling-protocol",
-  "repository": "https://github.com/chainreactors/meta-tooling-protocol",
-  "license": "MIT",
+  "homepage": "https://github.com/oritera/meta-tooling-protocol",
+  "repository": "https://github.com/oritera/meta-tooling-protocol",
+  "license": "AGPL-3.0-or-later",
   "keywords": ["mtp", "python", "runtime", "mcp", "tools"]
 }

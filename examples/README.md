@@ -4,8 +4,8 @@ Minimal usage examples for MTP (`meta-tooling-protocol`).
 
 Install optional dependencies before running:
 
-- API: `pip install "meta-tooling-protocol[api]"`
-- MCP: `pip install "meta-tooling-protocol[mcp]"`
+- API: `pip install "meta-tooling-protocol[api] @ git+https://github.com/oritera/meta-tooling-protocol.git"`
+- MCP: `pip install "meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git"`
 
 Examples:
 

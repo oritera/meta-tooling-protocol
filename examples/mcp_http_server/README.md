@@ -7,7 +7,7 @@ This example shows how to expose MCP over HTTP **without using the CLI**.
 Install MCP dependencies:
 
 ```
-pip install mtp[mcp]
+pip install "meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git"
 ```
 
 ## Run

@@ -4,11 +4,12 @@ version = "0.2.0"
 description = "Lightweight Python runtime for Meta Tooling Protocol (MTP)"
 authors = [{name = "chainreactors"}]
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "AGPL-3.0-or-later"}
 keywords = ["mtp", "mcp", "openapi", "sdk", "agent", "python"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -47,9 +48,9 @@ packages = ["mtp", "mtp.core", "mtp.runtime", "mtp.infra", "mtp.adapters", "mtp.
 "mtp.runtime" = ["*.md"]
 
 [project.urls]
-Homepage = "https://github.com/chainreactors/meta-tooling-protocol"
-Repository = "https://github.com/chainreactors/meta-tooling-protocol"
-Issues = "https://github.com/chainreactors/meta-tooling-protocol/issues"
+Homepage = "https://github.com/oritera/meta-tooling-protocol"
+Repository = "https://github.com/oritera/meta-tooling-protocol"
+Issues = "https://github.com/oritera/meta-tooling-protocol/issues"
 
 [project.scripts]
 mtp = "mtp.cli.app:main"

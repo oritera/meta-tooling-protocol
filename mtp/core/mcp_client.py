@@ -172,7 +172,7 @@ def _resolve_mcp_objects():
     try:
         from mcp import ClientSession  # type: ignore
     except ImportError as exc:  # pragma: no cover - optional dependency
-        raise ImportError("mcp client is required. Install with: pip install \"mtp[mcp]\"") from exc
+        raise ImportError("mcp client is required. Install with: pip install \"meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git\"") from exc
 
     try:
         from mcp import StdioServerParameters  # type: ignore
@@ -180,7 +180,7 @@ def _resolve_mcp_objects():
         try:
             from mcp.client.stdio import StdioServerParameters  # type: ignore
         except ImportError as exc:  # pragma: no cover - optional dependency
-            raise ImportError("mcp stdio support is required. Install with: pip install \"mtp[mcp]\"") from exc
+            raise ImportError("mcp stdio support is required. Install with: pip install \"meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git\"") from exc
 
     return ClientSession, StdioServerParameters
 
@@ -189,7 +189,7 @@ def _resolve_stdio_client():
     try:
         from mcp.client.stdio import stdio_client  # type: ignore
     except ImportError as exc:  # pragma: no cover - optional dependency
-        raise ImportError("mcp stdio client is required. Install with: pip install \"mtp[mcp]\"") from exc
+        raise ImportError("mcp stdio client is required. Install with: pip install \"meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git\"") from exc
     return stdio_client
 
 
@@ -208,7 +208,7 @@ def _resolve_streamable_http_client():
         func = getattr(module, func_name, None)
         if func is not None:
             return func
-    raise ImportError("mcp streamable-http client is required. Install with: pip install \"mtp[mcp]\"")
+    raise ImportError("mcp streamable-http client is required. Install with: pip install \"meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git\"")
 
 
 def _build_stdio_params(entry: McpInfra, StdioServerParameters):

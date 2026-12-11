@@ -37,11 +37,11 @@ Runtime    Instance (IPython) · Shared Heap · Async Job · Notebook (.ipynb)
 ### 1. 安装（Python 3.11+）
 
 ```bash
-pip install "meta-tooling-protocol[mcp]"   # 核心运行时 + CLI + MCP Server（推荐）
-pip install "meta-tooling-protocol[all]"   # 含 FastAPI + MCP
+pip install "meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git"   # 核心运行时 + CLI + MCP Server（推荐）
+pip install "meta-tooling-protocol[all] @ git+https://github.com/oritera/meta-tooling-protocol.git"   # 含 FastAPI + MCP
 ```
 
-或使用 `uvx` 零安装启动：`uvx --from "meta-tooling-protocol[mcp]" mtp mcp`
+或使用 `uvx` 零安装启动：`uvx --from "meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git" mtp mcp`
 
 ### 2. 注册与管理工具
 
@@ -71,7 +71,7 @@ claude --plugin-dir ./claude-code-plugin
   "mcpServers": {
     "mtp": {
       "command": "uvx",
-      "args": ["--from", "meta-tooling-protocol[mcp]", "mtp", "mcp"]
+      "args": ["--from", "meta-tooling-protocol[mcp] @ git+https://github.com/oritera/meta-tooling-protocol.git", "mtp", "mcp"]
     }
   }
 }
@@ -117,4 +117,4 @@ MTP 是我们在 2026 年 4 月 TCH2 实战中持续打磨的探索性项目，�
 
 ## License
 
-[MIT](./LICENSE)
+[GNU AGPLv3](./LICENSE)
